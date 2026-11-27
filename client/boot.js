@@ -5,6 +5,7 @@
   const listeners = new Set();
   let status = { state: null, library: { tracks: [], playlists: [] }, connected: false, error: "", hostBar: false };
   let generation = 0;
+  let queuedCommands = 0;
   let failures = 0;
   let pending = Promise.resolve();
   let transportPending = false;
@@ -42,9 +43,10 @@
 
   function command(action, fields = {}) {
     generation++;
+    queuedCommands++;
     pending = pending.catch(() => {}).then(async () => {
       try {
-        if (["play", "play-queued", "next", "previous", "resume"].includes(action)) {
+        if (["play", "play-queued", "next", "previous", "resume", "toggle"].includes(action)) {
           if (!status.local || status.switching) return null;
           await pauseSpotify();
         }
@@ -58,6 +60,9 @@
       } catch (error) {
         publish({ error: error.message });
         return null;
+      } finally {
+        queuedCommands--;
+        generation++;
       }
     });
     return pending;
@@ -65,29 +70,38 @@
 
   async function poll() {
     const captured = generation;
+    const isCurrent = () => !queuedCommands && generation === captured;
     try {
+      if (queuedCommands) return;
       const response = await request("state");
       const state = await response.json();
+      if (!isCurrent()) return;
       if (!status.state && state.active && (!status.local || state.playing)) {
         await command(status.local ? "pause" : "stop");
       }
-      if (generation === captured) {
+      if (isCurrent()) {
         const restarted = state.session !== status.state?.session;
         if (restarted || state.libraryVersion !== status.library.version) {
           const library = await request("library?since=" + (restarted ? "0" : (status.library.version || "0")));
-          if (library.status !== 204 && generation === captured) publish({ library: await library.json() });
+          if (library.status !== 204) {
+            const snapshot = await library.json();
+            if (isCurrent()) publish({ library: snapshot });
+          }
         }
-        if (generation === captured) {
+        if (isCurrent()) {
           const recovering = !status.connected;
           publish({ state, connected: true, ...(recovering && { error: "" }) });
         }
       }
       failures = 0;
     } catch {
-      failures++;
-      if (failures >= 2) publish({ connected: false, error: "Local audio service is reconnecting." });
+      if (isCurrent()) {
+        failures++;
+        if (failures >= 2) publish({ connected: false, error: "Local audio service is reconnecting." });
+      }
+    } finally {
+      setTimeout(poll, failures ? Math.min(4500, 900 * failures) : status.state?.active ? 360 : 1100);
     }
-    setTimeout(poll, failures ? Math.min(4500, 900 * failures) : status.state?.active ? 360 : 1100);
   }
 
   function readArtwork(path) {
@@ -97,6 +111,20 @@
   function clock(value) {
     const seconds = Math.max(0, Math.floor(Number(value) || 0));
     return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }
+
+  function collectionDuration(value) {
+    const seconds = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+    if (seconds < 60) return seconds + " sec";
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds % 3600 / 60);
+    return [hours && hours + " hr", minutes && minutes + " min"].filter(Boolean).join(" ");
+  }
+
+  function playbackIcon(playing) {
+    return Spicetify.SVGIcons?.[playing ? "pause" : "play"] || (playing
+      ? '<path d="M3 2h3v12H3zm7 0h3v12h-3z"/>'
+      : '<path d="M4 2v12l10-6z"/>');
   }
 
   function nextRepeat(repeat) {
@@ -119,7 +147,7 @@
     try {
       const state = status.state;
       if (start) await start();
-      else if (state?.current) await command(state.playing ? "pause" : "resume");
+      else if (state?.current) await command("toggle");
     } finally {
       transportPending = false;
       publish({transportPending:false});
@@ -127,12 +155,13 @@
   }
 
   window.LocalHiFi = Object.freeze({
-    command, clock, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
+    command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: id => request("lyrics/" + id).then(response => response.json()),
     saveCover: (id, image) => request("playlist-cover/" + encodeURIComponent(id), {
       method:"POST", headers:{"Content-Type":"image/png"}, body:image
     }).then(() => undefined),
     snapshot: () => status, publish, playPause,
+    hasPendingCommands: () => queuedCommands > 0,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); }
   });
   poll();

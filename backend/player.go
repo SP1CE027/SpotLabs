@@ -138,7 +138,7 @@ func (p *Player) state() State {
 		state.Current = &current
 	}
 	if state.Active && !p.loading {
-		state.Playing = p.mpv.property("pause") == "no" && p.mpv.property("idle-active") == "no"
+		state.Playing = p.isPlaying()
 		d := &state.Diagnostics
 		d.Output = p.mpv.property("current-ao")
 		d.OutputRate = int(p.mpv.number("audio-out-params/samplerate"))
@@ -242,12 +242,17 @@ func (p *Player) stop() error {
 	if p.active.ID == "" {
 		return nil
 	}
+	position := p.saved.Position
 	if status := p.mpv.property("time-pos"); status != "" {
-		p.saved.Position = p.mpv.number("time-pos")
+		position = p.mpv.number("time-pos")
 	}
+	if err := p.mpv.command("stop"); err != nil {
+		return err
+	}
+	p.saved.Position = position
 	p.active, p.loading = Track{}, false
 	p.persist()
-	return p.mpv.command("stop")
+	return nil
 }
 
 func (p *Player) next(automatic bool) error {
@@ -349,9 +354,17 @@ func (p *Player) tick() {
 	}
 }
 
+func (p *Player) isPlaying() bool {
+	return p.mpv.property("pause") == "no" && p.mpv.property("idle-active") == "no"
+}
+
 func (p *Player) apply(op operation) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.applyLocked(op)
+}
+
+func (p *Player) applyLocked(op operation) error {
 	p.lastSeen = time.Now()
 	switch op.Action {
 	case "play":
@@ -366,8 +379,13 @@ func (p *Player) apply(op operation) error {
 				return errors.New("a queue track no longer exists")
 			}
 		}
+		queue, previous, context := p.saved.Queue, p.saved.Previous, p.saved.Context
 		p.saved.Queue, p.saved.Previous, p.saved.Context = op.Queue, nil, op.Context
-		return p.start(op.ID, 0, false, false)
+		if err := p.start(op.ID, 0, false, false); err != nil {
+			p.saved.Queue, p.saved.Previous, p.saved.Context = queue, previous, context
+			return err
+		}
+		return nil
 	case "toggle":
 		if p.active.ID != "" {
 			return p.mpv.command("cycle", "pause")

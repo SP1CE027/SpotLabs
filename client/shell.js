@@ -30,6 +30,103 @@
   let history;
   let requestedPanel = "";
   let forwarding = false;
+  let closeMenu;
+
+  const shortcuts = [
+    ["all", "All Songs", "library"],
+    ["recent", "Recently played", "clock"],
+    ["favorites", "Liked Songs", "heart"],
+    ["unfiled", "Unfiled Music", "folder"]
+  ];
+  const iconFallbacks = {
+    library: '<path d="M2 3h3v10H2zm5 0h3v10H7zm5 1 2-.5 2 9-2 .5z"/>',
+    clock: '<path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm0 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm-.75 2v5l4 2.2.7-1.3-3.2-1.8V3.5z"/>',
+    heart: '<path d="M8 14 1.8 8A3.7 3.7 0 0 1 8 4a3.7 3.7 0 0 1 6.2 4z"/>',
+    folder: '<path d="M1 3h5l2 2h7v8H1z"/>',
+    down: '<path d="m3.2 5.2 4.8 4.6 4.8-4.6 1 1.1L8 12 2.2 6.3z"/>'
+  };
+
+  function iconMarkup(name) {
+    const shape = Spicetify.SVGIcons?.[name] || iconFallbacks[name];
+    return shape ? '<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">'+shape+"</svg>" : "";
+  }
+
+  function showMenu(anchor, label, items, point, align = "right") {
+    const wasOpen = anchor.getAttribute("aria-expanded") === "true";
+    closeMenu?.(false);
+    if (wasOpen && !point) return;
+
+    const menu = owned("div", "lh-floating-menu", label);
+    menu.setAttribute("role", "menu");
+    menu.id = "lh-floating-menu";
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const close = (restoreFocus = true) => {
+      controller.abort();
+      menu.remove();
+      anchor.setAttribute("aria-expanded", "false");
+      anchor.removeAttribute("aria-controls");
+      if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll:true });
+      if (closeMenu === close) closeMenu = undefined;
+    };
+    closeMenu = close;
+    const buttons = items.map(({ title, icon, onClick, checked }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", checked === undefined ? "menuitem" : "menuitemradio");
+      if (checked !== undefined) button.setAttribute("aria-checked", String(checked));
+      button.innerHTML = icon ? iconMarkup(icon) : "";
+      const text = document.createElement("span");
+      text.textContent = title;
+      button.append(text);
+      button.addEventListener("click", () => { close(); onClick(); });
+      menu.append(button);
+      return button;
+    });
+
+    document.body.append(menu);
+    const bounds = anchor.getBoundingClientRect();
+    const { offsetWidth:width, offsetHeight:height } = menu;
+    const x = point?.x ?? (align === "left" ? bounds.left : bounds.right - width);
+    const below = point?.y ?? bounds.bottom + 6;
+    const above = (point?.y ?? bounds.top - 6) - height;
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - width - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(below + height <= window.innerHeight - 8 ? below : above,
+      window.innerHeight - height - 8)) + "px";
+    anchor.setAttribute("aria-expanded", "true");
+    anchor.setAttribute("aria-controls", menu.id);
+    buttons[0]?.focus({ preventScroll:true });
+
+    document.addEventListener("pointerdown", event => {
+      if (!menu.contains(event.target) && !anchor.contains(event.target)) close(false);
+    }, { ...options, capture:true });
+    document.addEventListener("focusin", event => {
+      if (!menu.contains(event.target) && !anchor.contains(event.target)) close(false);
+    }, options);
+    document.addEventListener("scroll", event => { if (event.target !== menu) close(false); }, { ...options, capture:true });
+    window.addEventListener("resize", () => close(), options);
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Tab") { close(); return; }
+      const index = buttons.indexOf(document.activeElement);
+      const target = ({
+        ArrowDown: (index + 1) % buttons.length,
+        ArrowUp: (index + buttons.length - 1) % buttons.length,
+        Home: 0, End: buttons.length - 1
+      })[event.key];
+      if (event.key === "Escape" || target !== undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") close();
+        else buttons[target]?.focus({ preventScroll:true });
+      }
+    });
+  }
+
+  function showQuickAccess(anchor) {
+    showMenu(anchor, "Quick access", shortcuts.map(([id,title,icon]) => ({
+      title, icon, onClick:() => visit(id)
+    })), null, "left");
+  }
 
   function attr(element, key, value) {
     if (!element) return;
@@ -43,6 +140,7 @@
   }
 
   function restoreShell() {
+    closeMenu?.(false);
     for (const [element, attributes] of undo) {
       for (const [name, value] of attributes) {
         if (value === null) element.removeAttribute(name);
@@ -59,6 +157,7 @@
   }
 
   function visit(view, query = "") {
+    closeMenu?.(false);
     const previous = localView;
     localView = view;
     if (view !== "search" && previous === "search") clearSearch();
@@ -86,7 +185,7 @@
         visit("home");
       } else {
         const state = bridge.snapshot().state;
-        if (state?.active && !(await bridge.command("stop"))) {
+        if ((state?.active || bridge.hasPendingCommands()) && !(await bridge.command("stop"))) {
           throw Error("Local audio output could not be released. Try switching again.");
         }
         active = false;
@@ -137,34 +236,21 @@
     const filter = root.dataset.lhFilter || "";
     const key = JSON.stringify([library.version, view, filter, library.playlists?.map(p => p.ID)]);
     if (existing && key === sidebarKey) return true;
+    if (existing?.querySelector('[aria-expanded="true"]')) closeMenu?.(false);
     existing?.remove();
     const list = owned("div", "lh-library-items", "Your local library");
-    const quick = document.createElement("details");
+    const quick = document.createElement("button");
     quick.className = "lh-library-quick";
-    const summary = document.createElement("summary");
-    summary.title = "Quick access";
-    summary.setAttribute("aria-label", "Quick access");
-    summary.innerHTML = '<span>Quick access</span><span class="lh-library-chevron" aria-hidden="true">⌄</span>';
-    quick.append(summary);
-    for (const item of [{ ID: "recent", Name: "Recently played" }, { ID: "favorites", Name: "Liked Songs" }, ...(library.playlists || []).filter(p => p.ID === "unfiled")]) {
-      const shortcut = document.createElement("button");
-      shortcut.type = "button";
-      shortcut.title = item.Name;
-      shortcut.setAttribute("aria-label", item.Name);
-      const symbol = document.createElement("span");
-      symbol.className = "lh-quick-symbol";
-      symbol.setAttribute("aria-hidden", "true");
-      symbol.textContent = ({recent:"↶", favorites:"♥", unfiled:"♫"})[item.ID];
-      const label = document.createElement("span");
-      label.className = "lh-quick-label";
-      label.textContent = item.Name;
-      shortcut.append(symbol, label);
-      shortcut.addEventListener("click", () => { visit(item.ID); quick.open = false; });
-      quick.append(shortcut);
-    }
+    quick.type = "button";
+    quick.title = "Quick access";
+    quick.setAttribute("aria-label", "Quick access");
+    quick.setAttribute("aria-haspopup", "menu");
+    quick.setAttribute("aria-expanded", "false");
+    quick.innerHTML = '<span class="lh-quick-label">Quick access</span><span class="lh-library-chevron">'+iconMarkup("down")+"</span>";
+    quick.addEventListener("click", () => showQuickAccess(quick));
     list.append(quick);
     const items = [
-      ...(library.playlists || []).filter(item => !["favorites", "recent", "unfiled"].includes(item.ID))
+      ...(library.playlists || []).filter(item => item.ID.startsWith("folder-"))
     ];
     for (const item of items.filter(item => item.Name.toLowerCase().includes(filter))) {
       const row = document.createElement("button");
@@ -241,20 +327,17 @@
       attr(button, "aria-disabled", "false");
       if (action === "toggle") {
         attr(button, "aria-label", state?.loading ? "Loading local track" : state?.playing ? "Pause local playback" : "Play local music");
-        const native = button.querySelector("svg");
-        const icon = Spicetify.SVGIcons?.[state?.playing ? "pause" : "play"];
-        if (native && icon) {
-          attr(native, "data-lh-native-icon", "");
-          let display = button.querySelector(".lh-control-icon");
-          if (!display) {
-            display = owned("span", "lh-control-icon");
-            display.setAttribute("aria-hidden", "true");
-            native.after(display);
-          }
-          if (display.dataset.icon !== icon) {
-            display.dataset.icon = icon;
-            display.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">'+icon+"</svg>";
-          }
+        const icon = bridge.playbackIcon(state?.playing);
+        let display = button.querySelector(".lh-control-icon");
+        if (!display) {
+          display = owned("span", "lh-control-icon");
+          display.setAttribute("aria-hidden", "true");
+          button.append(display);
+        }
+        button.querySelectorAll("svg:not(.lh-control-icon svg)").forEach(svg => attr(svg, "data-lh-native-icon", ""));
+        if (display.dataset.icon !== icon) {
+          display.dataset.icon = icon;
+          display.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">'+icon+"</svg>";
         }
       }
       if (action === "shuffle") attr(button, "aria-checked", String(Boolean(saved.shuffle)));
@@ -341,7 +424,7 @@
     const saved = state?.saved || {};
     if (action === "toggle" && !state?.current) {
       const [first, ...others] = library.tracks || [];
-      if (first) bridge.playPause(() => bridge.command("play", { id: first.id, queue: others.map(track => track.id) }));
+      if (first) bridge.playPause(() => bridge.command("play", { id: first.id, queue: others.map(track => track.id), context:"all" }));
     } else if (action === "toggle") {
       bridge.playPause();
     } else if (action === "shuffle") bridge.command(action, { flag: !saved.shuffle });
@@ -676,8 +759,10 @@
     dialog.dataset.lhFullscreen = "";
     const cover = document.createElement("img"), heading = document.createElement("h1"), artist = document.createElement("p");
     const actions = document.createElement("div");
+    let playButton;
     for (const [label, action] of [["Previous","previous"],["Play / Pause","toggle"],["Next","next"]]) {
       const button=document.createElement("button");
+      if (action === "toggle") playButton = button;
       button.textContent=label;
       button.addEventListener("click",()=>perform(action));
       actions.append(button);
@@ -698,6 +783,8 @@
       const track=state?.current;
       heading.textContent=track?.title || "Local Music";
       artist.textContent=track?.artist || "";
+      playButton.textContent=state?.playing ? "Pause" : "Play";
+      playButton.disabled=Boolean(state?.loading || bridge.snapshot().transportPending);
       const art=track?.art ? track.id+"/"+track.art : "";
       if (art !== key) { key=art; cover.removeAttribute("src"); localArtwork(cover,art); }
       cover.hidden=!art;
@@ -719,6 +806,7 @@
     // needed before that route mounts are defined here.
     runtimeStyle.textContent =
       ".lh-local-mode .main-yourLibraryX-libraryRootlist>:not(.lh-library-items):not(.main-yourLibraryX-rootListHeader){display:none!important}\n" +
+      ".lh-local-mode [data-lh-native-icon]{display:none!important}.lh-control-icon{display:inline-flex;align-items:center;justify-content:center}\n" +
       "__STARRY_NIGHT_LAYOUT__";
     document.head.append(runtimeStyle);
     document.addEventListener("click",captureClick,true);
@@ -741,6 +829,7 @@
       if (!active && location.pathname === route) changeMode(true);
       else if (active && location.pathname !== route) changeMode(false);
       else if (active && location.state?.localView && location.state.localView !== localView) {
+        closeMenu?.(false);
         localView = location.state.localView;
         clearSearch();
         bridge.publish({view:localView,query:"",panel:""});
@@ -762,7 +851,7 @@
     Spicetify.Player?.addEventListener?.("songchange", synchronizeSpotify);
     bridge.subscribe(schedule);
     new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true });
-    window.LocalHiFiShell = Object.freeze({ visit, openPanel, changeMode, LocalPanel });
+    window.LocalHiFiShell = Object.freeze({ visit, openPanel, changeMode, LocalPanel, showMenu, showQuickAccess });
     if (localStorage.getItem(modeKey) === "local" || history.location.pathname === route) changeMode(true);
     schedule();
   }

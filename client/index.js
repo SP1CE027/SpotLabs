@@ -107,6 +107,23 @@ function trackFields(track, playlistName) {
     track.tags?.genre, track.filename, playlistName].map(searchable).join(" ");
 }
 
+const sortOptions = [
+  ["order","Track order"], ["title","Title"], ["artist","Artist"], ["album","Album"], ["duration","Duration"]
+];
+const sortKey = "local-hifi:sort:v1";
+const localIcons = {
+  shuffle: '<path d="M11 2h4v4h-1.5V4.6C9 4.7 7 12.5 1 13v-1.5c4.9-.6 7-8 12.3-8.5H11zm0 10.5h2.3C11.5 12.3 10 11 9 9.6l1-1.1c1.1 1.2 2.1 2 3.5 2.2V9H15v5h-4zM1 3c2.3.2 4 1.5 5.3 3L5.4 7.2C4.2 5.8 2.8 4.6 1 4.5z"/>',
+  more: '<circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/>',
+  plus: '<path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm0 1.4a6.6 6.6 0 1 1 0 13.2 6.6 6.6 0 0 1 0-13.2zM7.3 4v3.3H4v1.4h3.3V12h1.4V8.7H12V7.3H8.7V4z"/>',
+  check: '<circle cx="8" cy="8" r="8"/><path d="m4.3 8 2.4 2.4 5-5" fill="none" stroke="var(--lh-check-ink,#152027)" stroke-width="1.5"/>',
+  sort: '<path d="M2 3h12v1.5H2zm0 4.25h9v1.5H2zm0 4.25h5V13H2z"/>'
+};
+
+function collectionIcon(name, native = name) {
+  return h("svg",{width:16,height:16,viewBox:"0 0 16 16",fill:"currentColor","aria-hidden":true,
+    dangerouslySetInnerHTML:{__html:Spicetify.SVGIcons?.[native] || localIcons[name]}});
+}
+
 function LocalLibrary({ bridge }) {
   const status = react.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
   const { state, library, connected, error, hostBar, hostLibrary } = status;
@@ -114,9 +131,11 @@ function LocalLibrary({ bridge }) {
   const panel = status.panel || "";
   const query = status.query || "";
   const setPanel = panel => bridge.publish({panel});
-  const [sort, setSort] = useState("order");
+  const [sort, setSort] = useState(() => {
+    const stored = localStorage.getItem(sortKey);
+    return sortOptions.some(([key]) => key === stored) ? stored : "order";
+  });
   const [limit, setLimit] = useState(80);
-  const [actions, setActions] = useState("");
   const [mode, setMode] = useState(null);
   const [endpoint, setEndpoint] = useState(null);
   const [palette, setPalette] = useState(null);
@@ -136,7 +155,8 @@ function LocalLibrary({ bridge }) {
       const text = trackFields(track, playlistMap.get(track.folder)?.Name);
       return terms.every(term => text.includes(term));
     }) : [...source];
-    if (sort !== "order") result.sort((a,b) => a[sort].localeCompare(b[sort],undefined,{ numeric:true, sensitivity:"base" }));
+    if (sort === "duration") result.sort((a,b) => (a.duration || 0) - (b.duration || 0));
+    else if (sort !== "order") result.sort((a,b) => (a[sort] || "").localeCompare(b[sort] || "",undefined,{ numeric:true, sensitivity:"base" }));
     if (sort === "order" && collection.startsWith("album:") && !terms.length) {
       result.sort((a,b) => (parseInt(a.tags?.disc || "0",10) - parseInt(b.tags?.disc || "0",10)) ||
         (parseInt(a.tags?.track || "0",10) - parseInt(b.tags?.track || "0",10)));
@@ -153,16 +173,14 @@ function LocalLibrary({ bridge }) {
     if (collection.startsWith("folder-") && playlists.length && !selected) window.LocalHiFiShell?.visit("all");
   }, [collection, selected, playlists]);
   useEffect(() => {
-    setLimit(80); setActions("");
+    setLimit(80);
   }, [collection, terms, sort]);
 
   function choose(id) { window.LocalHiFiShell?.visit(id); }
-  async function start(track, shuffle = false) {
-    if (!track) return;
+  function start(track) {
+    if (!track || !connected || status.switching) return;
     const index = filtered.findIndex(item => item.id === track.id);
-    const remainder = filtered.slice(index + 1);
-    const queue = (shuffle ? filtered.filter(item => item.id !== track.id) : remainder).map(item => item.id);
-    if (shuffle) await bridge.command("shuffle", {flag:true});
+    const queue = filtered.slice(index + 1).map(item => item.id);
     return bridge.command("play", {id:track.id, queue, context:query ? "" : collection});
   }
   function tab(key, label) {
@@ -172,8 +190,52 @@ function LocalLibrary({ bridge }) {
     return control(h(react.Fragment, null, h("span", null, label), count !== undefined && h("small",null,count)),
       () => choose(id), { "aria-current": collection === id && !terms.length ? "page" : undefined, key:id });
   }
-  function trackAction(track, title, handler, key) {
-    return control(title, () => handler(track), { key, className:"lh-chip" });
+  function favorite(track) {
+    return bridge.command("favorite", {id:track.id, flag:!bridge.snapshot().state?.saved?.favorites?.[track.id]});
+  }
+
+  function trackMenu(anchor, track, point) {
+    if (!anchor) return;
+    const liked = Boolean(saved.favorites?.[track.id]);
+    const items = [
+      {title:"Play next", onClick:() => bridge.command("queue",{id:track.id,flag:true})},
+      {title:"Add to queue", onClick:() => bridge.command("queue",{id:track.id})},
+      {title:liked ? "Remove from Liked Songs" : "Add to Liked Songs", onClick:() => favorite(track)},
+      ...(track.folder ? [{title:"Open local folder collection", onClick:() => choose(track.folder)}] : []),
+      ...(track.artist ? [{title:"Go to local artist", onClick:() => choose("artist:"+track.artist)}] : []),
+      ...(track.album ? [{title:"Go to local album", onClick:() => choose("album:"+albumKey(track))}] : []),
+      {title:"Audio file information", onClick:() => showTrackInfo(track)}
+    ];
+    window.LocalHiFiShell?.showMenu(anchor, "Actions for "+track.title, items, point);
+  }
+
+  function showTrackInfo(track) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "lh-cover-dialog";
+    dialog.setAttribute("aria-label","Audio file information");
+    const heading = document.createElement("h2");
+    heading.textContent = track.title;
+    dialog.append(heading);
+    for (const value of [track.artist, track.filename, bridge.quality(track), track.duration && bridge.clock(track.duration)]) {
+      if (!value) continue;
+      const line = document.createElement("p");
+      line.textContent = value;
+      dialog.append(line);
+    }
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Close";
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), {once:true});
+    dialog.append(close);
+    document.querySelector(".lh-app").append(dialog);
+    dialog.showModal();
+  }
+
+  function openSort(anchor) {
+    window.LocalHiFiShell?.showMenu(anchor,"Sort local tracks",sortOptions.map(([key,title]) => ({
+      title, checked:sort === key, onClick:() => { localStorage.setItem(sortKey,key); setSort(key); }
+    })));
   }
 
   function editCover() {
@@ -246,7 +308,13 @@ function LocalLibrary({ bridge }) {
   const availableMode = mode ?? Boolean(saved.exclusive);
   const availableEndpoint = endpoint ?? saved.device ?? "auto";
   const shownQueue = saved.queue || [];
-  const duration = filtered.reduce((sum,track) => sum + (track.duration || 0),0);
+  const totals = useMemo(() => filtered.reduce(({duration, known},track) => Number.isFinite(track.duration) && track.duration > 0
+    ? {duration:duration + track.duration, known:known + 1} : {duration, known}, {duration:0,known:0}), [filtered]);
+  const totalTime = totals.known
+    ? (totals.known < filtered.length ? "at least " : "") + bridge.collectionDuration(totals.duration)
+    : "";
+  const kind = collection.startsWith("folder-") ? "Local playlist" : collection.startsWith("artist:") ? "Local artist"
+    : collection.startsWith("album:") ? "Local album" : "Local collection";
   const openGroups = terms.length > 0;
   const albums = openGroups ? [...new Map(filtered.filter(track => track.album).map(track => [albumKey(track),track])).values()].slice(0,6) : [];
   const artists = openGroups ? [...new Set(filtered.map(track => track.artist).filter(Boolean))].slice(0,6) : [];
@@ -264,10 +332,7 @@ function LocalLibrary({ bridge }) {
       h(window.LocalHiFiShell.LocalPanel,{kind:status.rightPanel}), status.panelMount),
     !hostLibrary && h("aside", { className:"lh-sidebar", "aria-label":"Local Library fallback" },
       h("h2", null, "Local Music"),
-      nav("all","All Songs",playlistMap.get("all")?.Count),
-      nav("unfiled","Unfiled Music",playlistMap.get("unfiled")?.Count),
-      nav("favorites","Liked Songs"),
-      nav("recent","Recently played"),
+      control("Quick access", event=>window.LocalHiFiShell?.showQuickAccess(event.currentTarget),{"aria-haspopup":"menu","aria-expanded":false}),
       directories.length > 0 && h("h3", null, "Folders"),
       ...directories.map(folder => nav(folder.ID, folder.Name, folder.Count))
     ),
@@ -363,43 +428,57 @@ function LocalLibrary({ bridge }) {
       ),
       !panel && !isHome && h(react.Fragment, null,
         h("header", { className:"lh-heading", style:palette?.id===selected?.ID ? {"--lh-playlist-color":palette?.color} : undefined },
-          selected?.Art && h(Artwork,{bridge,path:selected.Art,size:"lh-art-heading",onColor:color=>setPalette({id:selected.ID,color})}),
-          h("div",null,h("h1",null,title),h("p",null,filtered.length+" "+(filtered.length===1?"song":"songs")+(duration ? " · "+bridge.clock(duration) : "")),
-            selected?.ID.startsWith("folder-") && control("Edit cover", editCover, {className:"lh-chip"}))
+          collection === "all" && !terms.length
+            ? h("span",{className:"lh-art lh-art-heading lh-catalog-art","aria-hidden":true},h("i"),h("b"),h("em"))
+            : h(Artwork,{bridge,path:!terms.length ? selected?.Art : undefined,size:"lh-art-heading",onColor:selected && (color=>setPalette({id:selected.ID,color}))}),
+          h("div",{className:"lh-heading-copy"},h("span",{className:"lh-collection-kind"},kind),
+            h("h1",null,title),h("p",null,filtered.length+" "+(filtered.length===1?"song":"songs")+(totalTime ? ", "+totalTime : "")))
         ),
         h("div",{className:"lh-toolbar lh-play-actions"},
           control(h("svg",{viewBox:"0 0 16 16",width:20,height:20,"aria-hidden":true,fill:"currentColor",
-            dangerouslySetInnerHTML:{__html:Spicetify.SVGIcons?.[collectionPlaying ? "pause" : "play"] || ""}}),
+            dangerouslySetInnerHTML:{__html:bridge.playbackIcon(collectionPlaying)}}),
             () => bridge.playPause(ownsCollection ? undefined : ()=>start(filtered[0])),
             {className:"lh-primary lh-play-circle","aria-label":collectionPlaying ? "Pause collection" : "Play collection",
               disabled:!connected||!filtered.length||state?.loading||status.transportPending}),
-          control("Shuffle play", () => start(filtered[Math.floor(Math.random()*filtered.length)],true), {className:"lh-chip",disabled:!connected||!filtered.length}),
-          h("label",null,"Sort by ",h("select",{value:sort,onChange:event=>setSort(event.target.value)},
-            ...[["order","Track order"],["title","Title"],["artist","Artist"],["album","Album"]].map(([value,label])=>h("option",{key:value,value},label))))
+          control(collectionIcon("shuffle"), () => bridge.command("shuffle",{flag:!bridge.snapshot().state?.saved?.shuffle}),
+            {className:"lh-action-icon","aria-label":"Shuffle","aria-pressed":Boolean(saved.shuffle),disabled:!connected}),
+          selected?.ID.startsWith("folder-") && control("Edit cover", editCover, {className:"lh-chip"}),
+          control(h(react.Fragment,null,collectionIcon("sort"),sortOptions.find(([key])=>key===sort)[1]),
+            event=>openSort(event.currentTarget), {className:"lh-sort","aria-label":"Sort by "+sortOptions.find(([key])=>key===sort)[1],
+              "aria-haspopup":"menu","aria-expanded":false})
         ),
         openGroups && (directories.length || albums.length || artists.length) ? h("div", {className:"lh-groups"},
           directories.length > 0 && h("div",null,h("h2",null,"Playlists"),...directories.slice(0,6).map(item=>control(item.Name,()=>choose(item.ID),{className:"lh-chip",key:item.ID}))),
           albums.length > 0 && h("div",null,h("h2",null,"Albums"),...albums.map(track=>control(track.album,()=>choose("album:"+albumKey(track)),{className:"lh-chip",key:albumKey(track)}))),
           artists.length > 0 && h("div",null,h("h2",null,"Artists"),...artists.map(artist=>control(artist,()=>choose("artist:"+artist),{className:"lh-chip",key:artist})))
         ) : null,
+        filtered.length > 0 && h("div",{className:"lh-track lh-track-head","aria-hidden":true},
+          h("span",null,"#"),h("span",{className:"lh-column-title"},"Title"),
+          h("span",{className:"lh-album"},"Album"),h("span",{className:"lh-length"},"Time")),
         filtered.length ? h("div",{className:"lh-tracks",role:"list","aria-label":"Local tracks"},...filtered.slice(0,limit).map((track,index) =>
           h("div",{className:"lh-track-wrap",role:"listitem",key:track.id},
-            h("div",{className:"lh-track"+(current?.id===track.id?" lh-current":"")},
-              h("span",{className:"lh-track-number","aria-label":current?.id===track.id && state.playing ? "Playing" : undefined},current?.id===track.id && state.playing ? "♫" : index+1),
+            h("div",{className:"lh-track"+(current?.id===track.id?" lh-current":""),
+              onClick:event=>{if (!event.target.closest("button,a,input")) start(track);},
+              onContextMenu:event=>{
+                event.preventDefault();
+                event.stopPropagation();
+                trackMenu(event.currentTarget.querySelector(".lh-track-menu"),track,{x:event.clientX,y:event.clientY});
+              }},
+              h("span",{className:"lh-track-number","aria-label":current?.id===track.id && state.playing ? "Playing" : undefined},
+                h("span",null,current?.id===track.id && state.playing ? "♫" : index+1),
+                h("svg",{className:"lh-row-play",width:12,height:12,viewBox:"0 0 16 16",fill:"currentColor","aria-hidden":true,
+                  dangerouslySetInnerHTML:{__html:bridge.playbackIcon(false)}})),
               h(Artwork,{bridge,path:track.art && track.id+"/"+track.art}),
               h("div",{className:"lh-title"},
-                control(track.title,()=>start(track),{className:"lh-track-link",disabled:!connected}),
+                control(track.title,()=>start(track),{className:"lh-track-link",disabled:!connected,"aria-label":"Play "+track.title}),
                 track.artist ? control(track.artist,()=>choose("artist:"+track.artist),{className:"lh-link"}) : h("small",null,"Unknown artist")),
               track.album ? control(track.album,()=>choose("album:"+albumKey(track)),{className:"lh-link lh-album"}) : h("span",{className:"lh-album"}),
               h("span",{className:"lh-length"},bridge.clock(track.duration)),
-              control(saved.favorites?.[track.id]?"♥":"♡",()=>bridge.command("favorite",{id:track.id,flag:!saved.favorites?.[track.id]}),
-                {className:"lh-chip lh-icon","aria-label":saved.favorites?.[track.id]?"Remove from Liked Songs":"Add to Liked Songs","aria-pressed":Boolean(saved.favorites?.[track.id])}),
-              control("⋯",()=>setActions(actions===track.id?"":track.id),{className:"lh-chip lh-icon","aria-label":"Actions for "+track.title,"aria-expanded":actions===track.id})
-            ),
-            actions===track.id && h("div",{className:"lh-row-menu",role:"group","aria-label":"Track actions"},
-              trackAction(track,"Play next",item=>{bridge.command("queue",{id:item.id,flag:true});setActions("");},"next"),
-              trackAction(track,"Add to queue",item=>{bridge.command("queue",{id:item.id});setActions("");},"queue"),
-              trackAction(track,"View folder",item=>choose(item.folder),"folder")
+              control(saved.favorites?.[track.id] ? collectionIcon("check","check-circle-fill") : collectionIcon("plus","plus-circle"),
+                ()=>favorite(track),{className:"lh-action-icon lh-track-favorite","aria-label":saved.favorites?.[track.id]?"Remove from Liked Songs":"Add to Liked Songs",
+                  "aria-pressed":Boolean(saved.favorites?.[track.id]), disabled:!connected}),
+              control(collectionIcon("more","more"),event=>trackMenu(event.currentTarget,track),
+                {className:"lh-action-icon lh-track-menu","aria-label":"Actions for "+track.title,"aria-haspopup":"menu","aria-expanded":false})
             )
           ))) : h("p",{className:"lh-empty"}, terms.length ? "No local results." : "This collection is empty."),
         filtered.length > limit && control("Show more tracks", () => setLimit(limit+80), {className:"lh-chip lh-more"})

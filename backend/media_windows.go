@@ -148,9 +148,9 @@ func (p *Player) mediaStatus() mediaStatus {
 	if p.active.ID == "" || p.loading {
 		return mediaStatus{}
 	}
-	status := mediaStatus{track: p.active, status: 3}
-	if p.mpv.property("pause") == "yes" {
-		status.status = 4
+	status := mediaStatus{track: p.active, status: 4}
+	if p.isPlaying() {
+		status.status = 3
 	}
 	if len(p.saved.Queue) > 0 {
 		status.canNext = 1
@@ -159,12 +159,14 @@ func (p *Player) mediaStatus() mediaStatus {
 }
 
 func (p *Player) mediaKey(button uint32) {
-	if p.mediaStatus().track.ID == "" {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.active.ID == "" || p.loading {
 		return
 	}
 	command := map[uint32]string{0: "resume", 1: "pause", 2: "stop", 6: "next", 7: "previous"}[button]
 	if command != "" {
-		if err := p.apply(operation{Action: command}); err != nil {
+		if err := p.applyLocked(operation{Action: command}); err != nil {
 			log.Printf("Windows media transport: %v", err)
 		}
 	}

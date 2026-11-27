@@ -348,7 +348,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 			}
 			playlist.Count++
 			playlist.Duration += track.Duration
-			if playlist.Art == "" && track.Art != "" {
+			if key != "all" && playlist.Art == "" && track.Art != "" {
 				playlist.Art = track.ID + "/" + track.Art
 			}
 		}

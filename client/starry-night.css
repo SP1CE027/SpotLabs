@@ -50,3 +50,52 @@ html body .starrynight-playbar {
 @media (max-width: 900px) {
   .starrynight-top-container [data-testid="now-playing-bar"] > div > div:last-child > div { flex-wrap: wrap; }
 }
+
+/* Keep blur on small transient surfaces to leave the animated sky visible. */
+body {
+  --lh-glass:rgba(13,17,24,.94);
+  --lh-glass-edge:rgba(255,255,255,.13);
+  --lh-glass-hover:rgba(177,199,228,.14);
+}
+.lh-floating-menu,
+#context-menu [role=menu] {
+  background:var(--lh-glass);
+  border:1px solid var(--lh-glass-edge);
+  border-radius:10px;
+  box-shadow:0 12px 34px #0008;
+  backdrop-filter:blur(13px);
+}
+.lh-floating-menu {
+  position:fixed; z-index:10001; width:max-content; min-width:min(212px,calc(100vw - 16px));
+  max-width:calc(100vw - 16px); max-height:calc(100vh - 16px);
+  padding:5px; box-sizing:border-box; overflow:auto; overscroll-behavior:contain;
+  color:var(--spice-text,#f5f7fa); animation:lh-menu-enter 130ms ease-out both;
+}
+.lh-floating-menu button {
+  display:flex; align-items:center; gap:10px; width:100%; min-height:39px;
+  padding:7px 10px; border:0; border-radius:6px; background:none;
+  color:inherit; font:inherit; text-align:left; cursor:pointer;
+}
+.lh-floating-menu button:is(:hover,:focus-visible, [aria-checked=true]) { background:var(--lh-glass-hover); }
+.lh-floating-menu button svg { flex:none; color:var(--spice-subtext,#bac5d2); }
+.lh-floating-menu button:focus-visible,.lh-library-quick:focus-visible {
+  outline:2px solid var(--spice-button,#fff2bb); outline-offset:-2px;
+}
+.lh-library-quick {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  width:calc(100% - 16px); min-height:36px; margin:6px 8px; padding:6px 11px;
+  border:1px solid var(--lh-glass-edge); border-radius:10px;
+  background:var(--lh-glass); color:var(--spice-text,#f5f7fa); cursor:pointer;
+}
+.lh-library-quick:is(:hover,[aria-expanded=true]) { background:#202939; }
+.lh-library-chevron { display:flex; transition:transform 150ms ease-out; }
+.lh-library-quick[aria-expanded=true] .lh-library-chevron { transform:rotate(180deg); }
+.main-yourLibraryX-libraryContainer:has(.main-yourLibraryX-headerIsCollapsed) .lh-library-quick {
+  justify-content:center; width:44px; margin-inline:auto; padding:0;
+}
+.main-yourLibraryX-libraryContainer:has(.main-yourLibraryX-headerIsCollapsed) .lh-quick-label { display:none; }
+@keyframes lh-menu-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:none; } }
+@media (prefers-reduced-motion:reduce) {
+  .lh-floating-menu { animation:none; }
+  .lh-library-chevron { transition:none; }
+}

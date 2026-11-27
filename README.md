@@ -32,12 +32,14 @@ Music/Spotify/
 ~~~
 
 Files directly in the music folder are under **Quick access → Unfiled Music**.
+Quick access also contains **All Songs**, **Recently played**, and **Liked Songs**. Open a track's actions with the three-dot button or a right-click. The visible collection and sort order determine the queue when you start a track.
 
 ## Playback and appearance
 
 - Play FLAC, Opus, AAC and other supported formats through WASAPI Shared or Exclusive.
 - Select the quality label to inspect the source, decoded PCM, output device, and negotiated format.
 - Use the local queue, Now Playing, lyrics, and floating player with the same playback state.
+- Select the local playback session in Windows media controls for keyboard and system transport. Spotify owns the buttons on its taskbar thumbnail.
 - Choose StarryNight with the Base palette, original Spotify appearance, or existing Spicetify customizations.
 
 ## Repair and compatibility
