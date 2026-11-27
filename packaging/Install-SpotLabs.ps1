@@ -1,0 +1,180 @@
+param(
+    [ValidateSet('Install','Remove','Launch','Check')][string]$Action = 'Install',
+    [string]$MusicRoot,
+    [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
+    [string]$Result
+)
+
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = Join-Path $PSHOME 'Modules' }
+$runtime = Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi'
+$installed = Join-Path $env:LOCALAPPDATA 'SpotLabs'
+$source = Split-Path $PSScriptRoot -Parent
+$spicetifyConfig = Join-Path $env:APPDATA 'spicetify'
+$manage = Join-Path $source 'Manage.ps1'
+. (Join-Path $PSScriptRoot 'Host.ps1')
+. (Join-Path $PSScriptRoot 'Dependencies.ps1')
+$compatibility = Get-Content -LiteralPath (Join-Path $source 'compatibility.json') -Raw | ConvertFrom-Json
+$spotify = Find-SpotifyDesktop
+$utf8 = New-Object Text.UTF8Encoding($false)
+
+function Set-Result([string]$Message) {
+    if ($Result) { [IO.File]::WriteAllText($Result, $Message, $utf8) }
+}
+
+if ($Action -eq 'Check') {
+    try {
+        if (![Environment]::Is64BitProcess) { throw 'SpotLabs v1 requires a 64-bit Windows PowerShell process.' }
+        $version = Test-SpotifyDesktop $spotify $compatibility
+        if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA))).AvailableFreeSpace -lt 1GB) {
+            throw 'Allow at least 1 GB of free space for the runtime and recovery resources.'
+        }
+        Set-Result "Windows x64: Ready.`r`nSpotify Desktop ${version}: Supported.`r`n$($spotify.FullName)`r`nRuntime downloads: HTTPS with pinned SHA-256 checksums."
+        exit 0
+    } catch { Set-Result $_.Exception.Message; exit 1 }
+}
+
+if ($Action -eq 'Remove') {
+    # Restore the original appearance selection without disturbing other preferences.
+    $appearanceState = Join-Path $installed 'appearance-previous.json'
+    $sp = Join-Path $runtime 'spicetify/spicetify.exe'
+    if ((Test-Path -LiteralPath $appearanceState) -and (Test-Path -LiteralPath $sp)) {
+        $settings = Get-Content -Raw -LiteralPath $appearanceState | ConvertFrom-Json
+        $currentTheme = ((& $sp config current_theme) -join '').Trim()
+        if ($currentTheme -in 'SpotLabs-StarryNight','') {
+            foreach ($property in $settings.PSObject.Properties) {
+                if ($property.Name -eq 'marketplace') {
+                    if ($property.Value) { & $sp config custom_apps marketplace }
+                } else {
+                    & $sp config $property.Name ([string]$property.Value)
+                }
+                if ($LASTEXITCODE) { throw 'Spicetify appearance restoration failed.' }
+            }
+        }
+    }
+    & $manage Rollback
+    if (Test-Path -LiteralPath $appearanceState) { Remove-Item -LiteralPath $appearanceState }
+    return
+}
+if ($Action -eq 'Launch') {
+    try { & $manage Launch } catch {
+        try { Confirm-SpotifySignature $spotify; Start-Process -FilePath $spotify.FullName } catch {}
+        Add-Type -AssemblyName System.Windows.Forms
+        [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'SpotLabs') | Out-Null
+    }
+    return
+}
+
+$lock = [Threading.Mutex]::new($false, 'Local\SpotLabsInstaller')
+$acquired = $false
+$snapshots = @()
+$started = $false
+$oldBackendRunning = $false
+$wasSpotifyOpen = $false
+$knownTasks = @('SpotLabs','SpotifyLocalHiFi')
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$previousTasks = @{}
+$previousRun = @{}
+$stamp = [guid]::NewGuid().ToString('N')
+try {
+    try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+    if (!$acquired) { throw 'Another SpotLabs installation is running.' }
+    $version = Test-SpotifyDesktop $spotify $compatibility
+    $Cache = (New-Item -ItemType Directory -Path (Join-Path $runtime 'downloads') -Force).FullName
+    $bundle = Join-Path $Cache 'bundle'
+    $spRuntime = Join-Path $Cache 'spicetify-runtime'
+    $locked = Get-Content -LiteralPath (Join-Path $source 'dependencies.json') -Raw | ConvertFrom-Json
+    Write-Host 'Preparing verified runtime dependencies.'
+    Copy-NativeRuntime
+    Copy-Item -LiteralPath (Join-Path $source 'bin/LocalHiFi.exe') -Destination $bundle -Force
+    if ($Appearance -eq 'StarryNight') {
+        $theme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appearance.json') -Raw | ConvertFrom-Json
+        $preset = (New-Item -ItemType Directory -Force (Join-Path $Cache 'starrynight')).FullName
+        foreach ($entry in $theme.files.PSObject.Properties) {
+            Get-PinnedFile "https://raw.githubusercontent.com/spicetify/spicetify-themes/$($theme.revision)/StarryNight/$($entry.Name)" $entry.Value (Join-Path $preset $entry.Name)
+        }
+    }
+    Write-Host 'Backing up Spotify resources and existing integration.'
+    $backup = (New-Item -ItemType Directory -Force (Join-Path $runtime "backup/setup-$stamp")).FullName
+    $paths = [ordered]@{
+        apps = (Join-Path $spotify.Directory 'Apps')
+        spicetifyConfig = (Join-Path $spicetifyConfig 'config-xpui.ini')
+        spicetifyBackup = (Join-Path $spicetifyConfig 'Backup')
+        spicetifyExtracted = (Join-Path $spicetifyConfig 'Extracted')
+        localApp = (Join-Path $spicetifyConfig 'CustomApps/local-hifi')
+        preset = (Join-Path $spicetifyConfig 'Themes/SpotLabs-StarryNight')
+        native = (Join-Path $runtime 'bin')
+        cli = (Join-Path $runtime 'spicetify')
+        settings = (Join-Path $runtime 'config.json')
+    }
+    $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $runtime 'bin/LocalHiFi.exe')).Count -gt 0
+    $spotifyProcesses = @(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName)
+    $wasSpotifyOpen = $spotifyProcesses.Count -gt 0
+    foreach ($name in $knownTasks) {
+        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+            $previousTasks[$name] = Export-ScheduledTask -TaskName $name
+        }
+        $entry = Get-ItemProperty -LiteralPath $runKey -Name $name -ErrorAction SilentlyContinue
+        if ($entry) { $previousRun[$name] = $entry.$name }
+    }
+    foreach ($entry in $paths.GetEnumerator()) {
+        $target = Join-Path $backup $entry.Key
+        if (Test-Path -LiteralPath $entry.Value) {
+            Copy-Item -LiteralPath $entry.Value -Destination $target -Recurse -Force
+        }
+        $snapshots += [pscustomobject]@{Path=$entry.Value; Backup=$target}
+    }
+    $null = New-Item -ItemType Directory -Force $installed
+    $appearanceState = Join-Path $installed 'appearance-previous.json'
+    if ($Appearance -ne 'Preserve' -and !(Test-Path -LiteralPath $appearanceState)) {
+        $previous = [ordered]@{current_theme='';color_scheme='';inject_css='0';replace_colors='0';inject_theme_js='0';marketplace=$false}
+        if (Test-Path -LiteralPath $paths.spicetifyConfig) {
+            foreach ($line in Get-Content -LiteralPath $paths.spicetifyConfig) {
+                if ($line -notmatch '^\s*(\w+)\s*=\s*(.*)$') { continue }
+                if ($previous.Contains($Matches[1])) { $previous[$Matches[1]] = $Matches[2].Trim() }
+                if ($Matches[1] -eq 'custom_apps') { $previous.marketplace = ($Matches[2] -split '\|') -contains 'marketplace' }
+            }
+        }
+    }
+    $started = $true
+    if ($spotifyProcesses) { $spotifyProcesses | Stop-Process -ErrorAction Stop; $spotifyProcesses | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue }
+    Write-Host 'Installing SpotLabs and validating the backend and client integration.'
+    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged
+    if ($previous) { [IO.File]::WriteAllText($appearanceState, ($previous | ConvertTo-Json), $utf8) }
+    Set-Result "SpotLabs v1 verified on Spotify $version."
+} catch {
+    $reason = $_.Exception.Message
+    if ($started) {
+        try {
+            & $manage Stop
+            foreach ($entry in $snapshots) {
+                if (Test-Path -LiteralPath $entry.Path) {
+                    Move-Item -LiteralPath $entry.Path -Destination "$($entry.Path).spotlabs-failed-$stamp"
+                }
+                if (Test-Path -LiteralPath $entry.Backup) {
+                    Copy-Item -LiteralPath $entry.Backup -Destination $entry.Path -Recurse -Force
+                }
+            }
+            foreach ($name in $knownTasks) {
+                if ($previousTasks.ContainsKey($name)) {
+                    Register-ScheduledTask -TaskName $name -Xml $previousTasks[$name] -Force | Out-Null
+                } elseif (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+                    Unregister-ScheduledTask -TaskName $name -Confirm:$false
+                }
+                if ($previousRun.ContainsKey($name)) {
+                    New-ItemProperty -LiteralPath $runKey -Name $name -Value $previousRun[$name] -PropertyType String -Force | Out-Null
+                } else {
+                    Remove-ItemProperty -LiteralPath $runKey -Name $name -ErrorAction SilentlyContinue
+                }
+            }
+            if ($oldBackendRunning) { & $manage Start }
+            if ($wasSpotifyOpen) { Start-Process -FilePath $spotify.FullName }
+        } catch { $reason += "`r`nRecovery requires the saved snapshot at $backup. $($_.Exception.Message)" }
+    }
+    Set-Result $reason
+    Write-Error $reason -ErrorAction Continue
+    exit 1
+} finally {
+    if ($acquired) { $lock.ReleaseMutex() }
+    $lock.Dispose()
+}

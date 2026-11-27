@@ -1,0 +1,14 @@
+/dist/
+/evidence/
+/PHASE-*-REPORT.md
+/REPORT.md
+/tests/verified-backend-results.json
+*.log
+*.download
+config-xpui.ini
+playback.json
+library.json
+*.spa
+*.exe
+*.dll
+.env*

@@ -1,0 +1,41 @@
+name: Build a SpotLabs release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify tag matches package
+        shell: pwsh
+        run: |
+          $package = Get-Content compatibility.json -Raw | ConvertFrom-Json
+          if ($package.release -cne $env:GITHUB_REF_NAME) { throw 'Tag and package versions differ.' }
+      - shell: pwsh
+        run: ./packaging/Test-Source.ps1
+      - shell: pwsh
+        run: ./packaging/Get-Compiler.ps1
+      - shell: pwsh
+        run: ./packaging/Build-Release.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: spotlabs-release
+          path: dist/*
+      - name: Create a draft with verified artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'A release already exists for this tag.' }
+          $assets = Get-ChildItem dist -File | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --draft --title "SpotLabs $env:GITHUB_REF_NAME" --notes-file docs/RELEASE-v1.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

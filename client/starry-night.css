@@ -1,0 +1,52 @@
+/* Restore the host grid and transport orientation while keeping StarryNight's sky. */
+.Root .starrynight-top-container, html body .starrynight-top-container {
+  grid-template:
+    "top-banner top-banner top-banner" auto
+    "global-nav global-nav global-nav" auto
+    "left-sidebar main-view right-sidebar" minmax(0, 1fr)
+    "now-playing-bar now-playing-bar now-playing-bar" auto
+    / auto minmax(0, 1fr) auto !important;
+}
+html body .starrynight-playbar {
+  width: auto !important;
+  min-width: 0 !important;
+  padding: 6px 8px !important;
+}
+.starrynight-top-container [data-testid="now-playing-bar"] > div {
+  flex-direction: row !important;
+  min-height: 68px;
+}
+.starrynight-top-container [data-testid="now-playing-bar"] > div > div {
+  width: 30% !important;
+  min-width: 0 !important;
+  justify-content: flex-start !important;
+}
+.starrynight-top-container [data-testid="now-playing-bar"] > div > div:nth-child(2) {
+  width: 40% !important;
+  justify-content: center !important;
+}
+.starrynight-top-container [data-testid="now-playing-bar"] > div > div:last-child,
+.starrynight-top-container [data-testid="now-playing-bar"] > div > div:last-child > div {
+  justify-content: flex-end !important;
+}
+.starrynight-top-container [data-testid="player-controls"] { flex-direction: column !important; }
+.starrynight-top-container [data-testid="now-playing-widget-v2"] {
+  flex-wrap: nowrap !important;
+  justify-content: flex-start !important;
+  min-width: 0;
+}
+.starrynight-top-container [data-testid="now-playing-widget-v2"] [data-testid="cover-art-container"] {
+  flex: 0 0 auto !important;
+  padding: 0;
+  margin-inline-end: 8px !important;
+}
+.starrynight-top-container [data-testid="now-playing-widget-v2"] [data-testid="cover-art-container"] :is(div,img) {
+  width: 52px !important;
+  height: 52px !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  animation: none !important;
+}
+@media (max-width: 900px) {
+  .starrynight-top-container [data-testid="now-playing-bar"] > div > div:last-child > div { flex-wrap: wrap; }
+}

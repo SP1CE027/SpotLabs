@@ -1,0 +1,493 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type History struct {
+	Last  int64 `json:"last"`
+	Count int   `json:"count"`
+}
+
+type Saved struct {
+	Current   string             `json:"current"`
+	Context   string             `json:"context"`
+	Position  float64            `json:"position"`
+	Queue     []string           `json:"queue"`
+	Previous  []string           `json:"previous"`
+	Favorites map[string]bool    `json:"favorites"`
+	History   map[string]History `json:"history"`
+	Volume    float64            `json:"volume"`
+	Muted     bool               `json:"muted"`
+	Shuffle   bool               `json:"shuffle"`
+	Repeat    string             `json:"repeat"`
+	Exclusive bool               `json:"exclusive"`
+	Device    string             `json:"device"`
+}
+
+type operation struct {
+	Action  string   `json:"action"`
+	ID      string   `json:"id"`
+	Context string   `json:"context"`
+	Queue   []string `json:"queue"`
+	Value   float64  `json:"value"`
+	Index   int      `json:"index"`
+	Text    string   `json:"text"`
+	Flag    bool     `json:"flag"`
+}
+
+type Diagnostics struct {
+	Engine        string `json:"engine"`
+	Output        string `json:"output"`
+	OutputRate    int    `json:"outputRate"`
+	OutputFormat  string `json:"outputFormat"`
+	OutputLayout  string `json:"outputLayout"`
+	InputRate     int    `json:"inputRate"`
+	InputFormat   string `json:"inputFormat"`
+	Mode          string `json:"mode"`
+	Device        string `json:"device"`
+	ReplayGain    string `json:"replayGain"`
+	CustomFilters string `json:"customFilters"`
+	SignalPath    string `json:"signalPath"`
+}
+
+type State struct {
+	Session        string      `json:"session"`
+	Saved          Saved       `json:"saved"`
+	Current        *Track      `json:"current"`
+	Playing        bool        `json:"playing"`
+	Active         bool        `json:"active"`
+	Loading        bool        `json:"loading"`
+	Phase          string      `json:"phase"`
+	Error          string      `json:"error"`
+	Devices        []Device    `json:"devices"`
+	Diagnostics    Diagnostics `json:"diagnostics"`
+	LibraryVersion uint64      `json:"libraryVersion"`
+}
+
+type Player struct {
+	mu        sync.Mutex
+	mpv       *mpv
+	lib       *Library
+	file      string
+	saved     Saved
+	lastSave  time.Time
+	lastSeen  time.Time
+	started   time.Time
+	session   string
+	active    Track
+	entry     int64
+	loading   bool
+	ended     bool
+	lastError string
+	fallback  bool
+	exclusive bool
+	device    string
+	retry     int
+	devices   []Device
+	deviceAt  time.Time
+}
+
+func newPlayer(engine *mpv, library *Library, base string) *Player {
+	p := &Player{mpv: engine, lib: library, file: filepath.Join(base, "playback.json"), session: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	p.saved = Saved{Volume: 100, Repeat: "off", Device: "auto"}
+	if err := readJSON(p.file, &p.saved); err != nil {
+		p.saved = Saved{Volume: 100, Repeat: "off", Device: "auto"}
+	}
+	if p.saved.Favorites == nil {
+		p.saved.Favorites = map[string]bool{}
+	}
+	if p.saved.History == nil {
+		p.saved.History = map[string]History{}
+	}
+	p.saved.Volume = min(100, max(0, p.saved.Volume))
+	return p
+}
+
+func (p *Player) persist() {
+	if err := saveJSON(p.file, p.saved); err != nil {
+		log.Printf("Playback data write: %v", err)
+		return
+	}
+	p.lastSave = time.Now()
+}
+
+func (p *Player) state() State {
+	p.lastSeen = time.Now()
+	if time.Since(p.deviceAt) > 3*time.Second {
+		p.devices, p.deviceAt = p.mpv.devices(), time.Now()
+	}
+	snapshot, _ := p.lib.snapshotFor(0)
+	state := State{Session: p.session, Saved: p.saved, Active: p.active.ID != "", Loading: p.loading, Phase: "stopped", Error: p.lastError, Devices: p.devices, LibraryVersion: snapshot.Version,
+		Diagnostics: Diagnostics{Engine: p.mpv.property("mpv-version"), ReplayGain: p.mpv.property("options/replaygain"),
+			CustomFilters: p.mpv.audioFilters(), SignalPath: "Original file to decoded PCM"}}
+	current := p.active
+	if current.ID == "" {
+		current, _ = p.lib.track(p.saved.Current)
+	}
+	if current.ID != "" {
+		state.Current = &current
+	}
+	if state.Active && !p.loading {
+		state.Playing = p.mpv.property("pause") == "no" && p.mpv.property("idle-active") == "no"
+		d := &state.Diagnostics
+		d.Output = p.mpv.property("current-ao")
+		d.OutputRate = int(p.mpv.number("audio-out-params/samplerate"))
+		d.OutputFormat = p.mpv.property("audio-out-params/format")
+		d.OutputLayout = p.mpv.property("audio-out-params/channels")
+		d.InputRate = int(p.mpv.number("audio-params/samplerate"))
+		d.InputFormat = p.mpv.property("audio-params/format")
+		if d.Output == "wasapi" && d.OutputRate > 0 {
+			d.Mode, d.Device = "Shared", p.device
+			for _, candidate := range p.devices {
+				if candidate.ID == p.device {
+					d.Device = candidate.Name
+					break
+				}
+			}
+			if p.exclusive {
+				d.Mode = "Exclusive"
+			}
+		}
+	}
+	switch {
+	case state.Loading:
+		state.Phase = "loading"
+	case state.Active && p.mpv.property("paused-for-cache") == "yes":
+		state.Phase = "buffering"
+	case state.Playing:
+		state.Phase = "playing"
+	case state.Active:
+		state.Phase = "paused"
+	case state.Error != "":
+		state.Phase = "error"
+	case p.ended:
+		state.Phase = "ended"
+	}
+	return state
+}
+
+func (p *Player) start(id string, position float64, paused, recoverOutput bool) error {
+	track, ok := p.lib.track(id)
+	if !ok {
+		return errors.New("track is no longer in the library")
+	}
+	info, err := checkedPath(p.lib.root, track.path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != track.Size || info.ModTime().UnixNano() != track.Modified {
+		return errors.New("track changed on disk; wait for the library to update")
+	}
+	p.device, p.exclusive = p.saved.Device, p.saved.Exclusive
+	if !recoverOutput {
+		p.retry = 0
+		p.fallback = false
+		p.lastError = ""
+	}
+	if recoverOutput || p.device == "" {
+		p.device, p.exclusive = "auto", false
+		p.fallback = true
+		p.lastError = "The requested output was unavailable. Using Windows default in Shared mode."
+	}
+	if p.mpv.property("audio-device") != p.device || (p.mpv.property("audio-exclusive") == "yes") != p.exclusive {
+		if err := p.mpv.command("stop"); err != nil {
+			return err
+		}
+		if err := p.mpv.command("set", "audio-exclusive", yesNo(p.exclusive)); err != nil {
+			return err
+		}
+		if err := p.mpv.command("set", "audio-device", p.device); err != nil {
+			return err
+		}
+	}
+	for _, settings := range [][2]string{{"pause", yesNo(paused)}, {"volume", number(p.saved.Volume)}, {"mute", yesNo(p.saved.Muted)}} {
+		if err := p.mpv.command("set", settings[0], settings[1]); err != nil {
+			return err
+		}
+	}
+	// FFprobe has already identified an audio demuxer, and libmpv has no network protocols.
+	options := "demuxer-lavf-format=" + track.demux
+	if position > 0 {
+		options += ",start=" + number(position)
+	}
+	if err := p.mpv.command("loadfile", track.path, "replace", "-1", options); err != nil {
+		return err
+	}
+	p.entry = int64(p.mpv.number("playlist/0/id"))
+	p.saved.Current, p.saved.Position = id, position
+	p.ended = false
+	p.active, p.loading, p.started = track, true, time.Now()
+	p.lastSeen = time.Now()
+	p.persist()
+	return nil
+}
+
+func number(value float64) string { return strconv.FormatFloat(value, 'f', 4, 64) }
+
+func yesNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
+}
+
+func (p *Player) stop() error {
+	if p.active.ID == "" {
+		return nil
+	}
+	if status := p.mpv.property("time-pos"); status != "" {
+		p.saved.Position = p.mpv.number("time-pos")
+	}
+	p.active, p.loading = Track{}, false
+	p.persist()
+	return p.mpv.command("stop")
+}
+
+func (p *Player) next(automatic bool) error {
+	if automatic && p.saved.Repeat == "one" && p.active.ID != "" {
+		return p.start(p.active.ID, 0, false, false)
+	}
+	previous := p.saved.Current
+	for len(p.saved.Queue) > 0 {
+		index := 0
+		if p.saved.Shuffle {
+			index = rand.IntN(len(p.saved.Queue))
+		}
+		next := p.saved.Queue[index]
+		p.saved.Queue = slices.Delete(p.saved.Queue, index, index+1)
+		if _, ok := p.lib.track(next); !ok {
+			continue
+		}
+		if previous != "" {
+			p.saved.Previous = append(p.saved.Previous, previous)
+			if p.saved.Repeat == "all" {
+				p.saved.Queue = append(p.saved.Queue, previous)
+			}
+		}
+		return p.start(next, 0, false, false)
+	}
+	if automatic {
+		if p.saved.Repeat == "all" && p.active.ID != "" {
+			return p.start(p.active.ID, 0, false, false)
+		}
+		p.active, p.loading, p.saved.Position = Track{}, false, 0
+		p.ended = true
+		p.persist()
+		return nil
+	}
+	return errors.New("queue is empty")
+}
+
+func (p *Player) fallbackOrFail() {
+	if p.retry == 0 && (p.device != "auto" || p.exclusive) {
+		p.retry++
+		if p.start(p.active.ID, p.saved.Position, p.mpv.property("pause") == "yes", true) == nil {
+			return
+		}
+	}
+	p.lastError = "Playback failed. Check the audio device and file, then try again."
+	log.Printf("Playback failure with device mode %s (exclusive %v)", p.device, p.exclusive)
+	_ = p.stop()
+}
+
+func (p *Player) tick() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ended := p.mpv.events()
+	if p.active.ID == "" {
+		return
+	}
+	if time.Since(p.lastSeen) > 15*time.Second {
+		_ = p.stop()
+		return
+	}
+	for _, event := range ended {
+		if p.entry != 0 && event.entry != p.entry {
+			continue
+		}
+		switch event.reason {
+		case 0:
+			if err := p.next(true); err != nil {
+				p.fallbackOrFail()
+			}
+			return
+		case 4, 5:
+			p.fallbackOrFail()
+			return
+		}
+	}
+	ready := p.mpv.property("current-ao") == "wasapi" && p.mpv.number("audio-out-params/samplerate") > 0
+	if p.loading {
+		if !ready {
+			if time.Since(p.started) > 7*time.Second {
+				p.fallbackOrFail()
+			}
+			return
+		}
+		p.loading = false
+		if p.retry == 0 {
+			history := p.saved.History[p.active.ID]
+			history.Last, history.Count = time.Now().Unix(), history.Count+1
+			p.saved.History[p.active.ID] = history
+			p.persist()
+		}
+	}
+	if !ready && (p.mpv.property("idle-active") == "yes" || !p.loading) {
+		p.fallbackOrFail()
+		return
+	}
+	p.saved.Position = p.mpv.number("time-pos")
+	if time.Since(p.lastSave) > 12*time.Second {
+		p.persist()
+	}
+}
+
+func (p *Player) apply(op operation) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastSeen = time.Now()
+	switch op.Action {
+	case "play":
+		if _, ok := p.lib.track(op.ID); !ok {
+			return errors.New("unknown local track")
+		}
+		if len(op.Queue) > 25000 {
+			return errors.New("queue is too large")
+		}
+		for _, id := range op.Queue {
+			if _, ok := p.lib.track(id); !ok {
+				return errors.New("a queue track no longer exists")
+			}
+		}
+		p.saved.Queue, p.saved.Previous, p.saved.Context = op.Queue, nil, op.Context
+		return p.start(op.ID, 0, false, false)
+	case "toggle":
+		if p.active.ID != "" {
+			return p.mpv.command("cycle", "pause")
+		}
+		return p.start(p.saved.Current, p.saved.Position, false, false)
+	case "pause":
+		if p.active.ID != "" {
+			return p.mpv.command("set", "pause", "yes")
+		}
+	case "resume":
+		if p.active.ID != "" {
+			return p.mpv.command("set", "pause", "no")
+		}
+		return p.start(p.saved.Current, p.saved.Position, false, false)
+	case "stop":
+		p.ended = false
+		if err := p.stop(); err != nil {
+			return err
+		}
+		for deadline := time.Now().Add(1200 * time.Millisecond); p.mpv.property("current-ao") != ""; {
+			if time.Now().After(deadline) {
+				return errors.New("WASAPI output is still closing")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return nil
+	case "seek":
+		if p.active.ID == "" || op.Value < 0 || op.Value > p.mpv.number("duration") {
+			return errors.New("invalid playback position")
+		}
+		return p.mpv.command("seek", number(op.Value), "absolute+exact")
+	case "next":
+		return p.next(false)
+	case "previous":
+		if p.active.ID != "" && (p.saved.Position > 3 || len(p.saved.Previous) == 0) {
+			return p.mpv.command("seek", "0", "absolute+exact")
+		}
+		if len(p.saved.Previous) == 0 {
+			return errors.New("no previous track")
+		}
+		index := len(p.saved.Previous) - 1
+		id := p.saved.Previous[index]
+		p.saved.Previous = p.saved.Previous[:index]
+		p.saved.Queue = append([]string{p.saved.Current}, p.saved.Queue...)
+		return p.start(id, 0, false, false)
+	case "queue":
+		if len(p.saved.Queue) >= 25000 {
+			return errors.New("queue is full")
+		}
+		if _, ok := p.lib.track(op.ID); !ok {
+			return errors.New("unknown local track")
+		}
+		if op.Flag {
+			p.saved.Queue = append([]string{op.ID}, p.saved.Queue...)
+		} else {
+			p.saved.Queue = append(p.saved.Queue, op.ID)
+		}
+	case "remove", "reorder", "play-queued":
+		if op.Index < 0 || op.Index >= len(p.saved.Queue) || p.saved.Queue[op.Index] != op.ID {
+			return errors.New("queue changed; try again")
+		}
+		switch op.Action {
+		case "remove":
+			p.saved.Queue = slices.Delete(p.saved.Queue, op.Index, op.Index+1)
+		case "reorder":
+			if op.Value != -1 && op.Value != 1 {
+				return errors.New("invalid queue movement")
+			}
+			dest := op.Index + int(op.Value)
+			if dest < 0 || dest >= len(p.saved.Queue) {
+				return errors.New("invalid queue position")
+			}
+			p.saved.Queue[dest], p.saved.Queue[op.Index] = p.saved.Queue[op.Index], p.saved.Queue[dest]
+		case "play-queued":
+			p.saved.Queue = slices.Delete(p.saved.Queue, op.Index, op.Index+1)
+			return p.start(op.ID, 0, false, false)
+		}
+	case "clear":
+		p.saved.Queue = nil
+	case "repeat":
+		if !slices.Contains([]string{"off", "one", "all"}, op.Text) {
+			return errors.New("invalid repeat mode")
+		}
+		p.saved.Repeat = op.Text
+	case "shuffle":
+		p.saved.Shuffle = op.Flag
+	case "volume":
+		if op.Value < 0 || op.Value > 100 {
+			return errors.New("volume must be between 0 and 100")
+		}
+		if err := p.mpv.command("set", "volume", number(op.Value)); err != nil {
+			return err
+		}
+		p.saved.Volume = op.Value
+	case "mute":
+		if err := p.mpv.command("set", "mute", yesNo(op.Flag)); err != nil {
+			return err
+		}
+		p.saved.Muted = op.Flag
+	case "favorite":
+		if _, ok := p.lib.track(op.ID); !ok {
+			return errors.New("unknown local track")
+		}
+		if op.Flag {
+			p.saved.Favorites[op.ID] = true
+		} else {
+			delete(p.saved.Favorites, op.ID)
+		}
+	case "output":
+		if op.Text == "auto" || slices.ContainsFunc(p.mpv.devices(), func(d Device) bool { return d.ID == op.Text && strings.HasPrefix(d.ID, "wasapi/") }) {
+			p.saved.Device, p.saved.Exclusive = op.Text, op.Flag
+			if p.active.ID != "" {
+				return p.start(p.active.ID, p.saved.Position, p.mpv.property("pause") == "yes", false)
+			}
+		} else {
+			return errors.New("audio device is unavailable")
+		}
+	default:
+		return fmt.Errorf("unknown playback command")
+	}
+	p.persist()
+	return nil
+}
