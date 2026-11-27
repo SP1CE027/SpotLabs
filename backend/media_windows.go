@@ -227,7 +227,7 @@ func runMediaControls(ctx context.Context, player *Player) {
 	defer controls.call(11, 0)
 	log.Print("Windows system media transport registered")
 
-	timer := time.NewTicker(450 * time.Millisecond)
+	timer := time.NewTicker(250 * time.Millisecond)
 	defer timer.Stop()
 	peek := winUser.NewProc("PeekMessageW")
 	translate := winUser.NewProc("TranslateMessage")
@@ -250,36 +250,36 @@ func runMediaControls(ctx context.Context, player *Player) {
 				translate.Call(address)
 				dispatch.Call(address)
 			}
-			state := player.mediaStatus()
-			art := ""
-			if state.track.Art != "" {
-				path := filepath.Join(player.lib.data, "art", state.track.Art+".jpg")
-				if _, err := os.Stat(path); err == nil {
-					art = path
-				}
+		}
+		state := player.mediaStatus()
+		art := ""
+		if state.track.Art != "" {
+			path := filepath.Join(player.lib.data, "art", state.track.Art+".jpg")
+			if _, err := os.Stat(path); err == nil {
+				art = path
 			}
-			if state.track.ID != lastID || art != lastArt {
-				if state.track.ID != "" {
-					setMediaMetadata(updater, state.track, art)
-				} else {
-					updater.call(16)
-					updater.call(17)
-				}
-				lastID, lastArt = state.track.ID, art
+		}
+		if state.track.ID != lastID || art != lastArt {
+			if state.track.ID != "" {
+				setMediaMetadata(updater, state.track, art)
+			} else {
+				updater.call(16)
+				updater.call(17)
 			}
-			if state.canNext != lastNext {
-				controls.call(27, state.canNext)
-				lastNext = state.canNext
+			lastID, lastArt = state.track.ID, art
+		}
+		if state.canNext != lastNext {
+			controls.call(27, state.canNext)
+			lastNext = state.canNext
+		}
+		if state.status != lastStatus {
+			enabled := uintptr(0)
+			if state.status != 0 {
+				enabled = 1
 			}
-			if state.status != lastStatus {
-				enabled := uintptr(0)
-				if state.status != 0 {
-					enabled = 1
-				}
-				controls.call(11, enabled)
-				controls.call(7, state.status)
-				lastStatus = state.status
-			}
+			controls.call(11, enabled)
+			controls.call(7, state.status)
+			lastStatus = state.status
 		}
 	}
 }
