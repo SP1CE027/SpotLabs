@@ -6,11 +6,15 @@ SpotLabs adds a native local music library to Spotify Desktop for Windows. Use t
 
 [Download SpotLabs v1](https://github.com/SP1CE027/SpotLabs/releases/tag/v1) · [Compatibility](compatibility.json) · [Build guide](docs/BUILD.md) · [Release notes](docs/RELEASE-v1.md)
 
+![SpotLabs playing a generated demo library in the StarryNight preset](assets/screenshots/application/01-demo-playlist.jpg)
+
 ## Install
 
 1. Install genuine Win32 Spotify Desktop and open it once.
 2. Run **SpotLabs-v1.exe** from Releases and choose a music folder and an appearance.
 3. Open **SpotLabs** from the Windows Start menu and use the note to switch to Local Music.
+
+![The SpotLabs v1 setup welcome screen](assets/screenshots/installer/01-welcome.jpg)
 
 Setup runs per user on Windows x64 and requires internet access to fetch pinned, checksum-verified dependencies. The EXE is unsigned. Compare its SHA-256 hash with the release checksum before installing. Access to this private repository is required to download release assets.
 
