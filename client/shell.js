@@ -19,6 +19,7 @@
   };
   const undo = new Map();
   const localRails = new Set();
+  const localRanges = new Map();
   const sliderPreview = new Map();
   let active = false;
   let switching = false;
@@ -155,6 +156,8 @@
       }
     }
     undo.clear();
+    for (const [range, original] of localRanges) range.value = range.getAttribute("value") ?? original;
+    localRanges.clear();
     document.querySelectorAll("[data-lh-owned]").forEach(element => element.remove());
     document.querySelectorAll("dialog[data-lh-fullscreen]").forEach(element => element.close());
     if (lastSearch?.element?.isConnected) lastSearch.element.value = lastSearch.value;
@@ -301,6 +304,14 @@
     attr(native, "aria-disabled", String(!enabled));
     attr(native, "disabled", enabled ? null : "");
     attr(native, "tabindex", enabled ? "0" : "-1");
+    if (native instanceof HTMLInputElement && native.type === "range") {
+      if (!localRanges.has(native)) localRanges.set(native, native.value);
+      attr(native, "min", "0");
+      attr(native, "max", String(max));
+      attr(native, "step", "any");
+      const assigned = Math.max(0, Math.min(max, value));
+      if (native.valueAsNumber !== assigned) native.value = String(assigned);
+    }
     const rail = sliderRail(root);
     attr(rail, "data-lh-slider", enabled ? "enabled" : "disabled");
     localRails.add(rail);
@@ -518,7 +529,16 @@
 
   function input(event) {
     if (!active || !(event.target instanceof HTMLInputElement)) return;
-    if (event.target.matches(searchSelector)) {
+    const sliderZone = event.target.type === "range" && event.target.closest(barSelector)
+      ? event.target.closest(sliderSelector) : null;
+    if (sliderZone) {
+      swallow(event);
+      const state = bridge.snapshot().state;
+      const value = event.target.valueAsNumber;
+      if (!Number.isFinite(value)) return;
+      if (sliderZone.matches(volumeSelector)) setSliderValue("volume", value);
+      else if (canSeek(state)) setSliderValue("seek", value, state.current.id);
+    } else if (event.target.matches(searchSelector)) {
       event.stopImmediatePropagation();
       if (lastSearch?.element !== event.target) lastSearch = { element:event.target, value:"" };
       visit(event.target.value ? "search" : "home", event.target.value);
