@@ -157,7 +157,13 @@ try {
     $null = Wait-Until { $s=Request 'state'; if ($s.playing -and !$s.loading) {$s} } 'FLAC second load'
     $null = Request 'command' @{action='toggle'}
     $state = Wait-Until { $s=Request 'state'; if (!$s.playing -and $s.active) {$s} } 'pause'
-    $null = Request 'command' @{action='seek';value=6}
+    Require ($state.duration -gt 6) 'decoded playback duration'
+    $null = Request 'command' @{action='seek';id=$snap.tracks[1].id;value=2} -Expected 422
+    $state = Request 'command' @{action='seek';id=$track.id;value=6}
+    Require ([Math]::Abs($state.saved.position-6) -lt .3) 'seek response immediately reports the target'
+    $state = Request 'command' @{action='volume';value=32}
+    Require ($state.saved.volume -eq 32) 'volume command readback'
+    $null = Request 'command' @{action='volume';value=100}
     $null = Wait-Until { $s=Request 'state'; if ([Math]::Abs($s.saved.position-6) -lt .3) {$s} } 'seek to six seconds'
     $null = Request 'command' @{action='toggle'}
     $null = Wait-Until { $s=Request 'state'; if ($s.playing -and $s.saved.position -gt 6.2) {$s} } 'resume'

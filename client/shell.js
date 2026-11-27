@@ -8,6 +8,8 @@
   const barSelector = '[data-testid="now-playing-bar"]';
   const progressSelector = '[data-testid="playback-progressbar"],.playback-progressbar';
   const volumeSelector = '[data-testid="volume-bar"]';
+  const sliderSelector = progressSelector + "," + volumeSelector;
+  const sliderInputSelector = '[role="slider"],input[type="range"]';
   const ids = {
     "control-button-playpause": "toggle", "control-button-skip-back": "previous",
     "control-button-skip-forward": "next", "control-button-shuffle": "shuffle",
@@ -16,6 +18,8 @@
     "fullscreen-mode-button": "fullscreen", "cover-art-button": "now", "pip-toggle-button":"mini"
   };
   const undo = new Map();
+  const localRails = new Set();
+  const sliderPreview = new Map();
   let active = false;
   let switching = false;
   let onlinePath;
@@ -141,6 +145,9 @@
 
   function restoreShell() {
     closeMenu?.(false);
+    sliderPreview.clear();
+    for (const rail of localRails) rail.style.removeProperty("--lh-slider-percent");
+    localRails.clear();
     for (const [element, attributes] of undo) {
       for (const [name, value] of attributes) {
         if (value === null) element.removeAttribute(name);
@@ -281,30 +288,53 @@
     return true;
   }
 
-  function slider(root, fraction, label, max) {
+  function sliderRail(zone) {
+    return zone?.querySelector(".progress-bar") || zone?.querySelector(".x-progressBar-progressBarBg") || zone;
+  }
+
+  function slider(root, value, label, max, enabled) {
     if (!root) return;
-    const native = root.querySelector('[role="slider"],input[type="range"]');
-    attr(native, "aria-valuenow", String(Math.round(fraction * max)));
+    const native = root.matches(sliderInputSelector) ? root : root.querySelector(sliderInputSelector);
+    attr(native, "aria-valuenow", String(Math.round(value)));
     attr(native, "aria-valuemax", String(Math.round(max)));
     attr(native, "aria-valuetext", label);
-    attr(native, "aria-disabled", "false");
-    attr(native, "disabled", null);
-    attr(native, "tabindex", "0");
-    const fill = root.querySelector(".x-progressBar-fillColor");
-    if (fill) {
-      const style = fill.style;
-      if (!undo.get(fill)?.has("style")) {
-        if (!undo.has(fill)) undo.set(fill, new Map());
-        undo.get(fill).set("style", fill.getAttribute("style"));
-      }
-      style.transform = "translateX(" + (fraction * 100 - 100) + "%)";
+    attr(native, "aria-disabled", String(!enabled));
+    attr(native, "disabled", enabled ? null : "");
+    attr(native, "tabindex", enabled ? "0" : "-1");
+    const rail = sliderRail(root);
+    attr(rail, "data-lh-slider", enabled ? "enabled" : "disabled");
+    localRails.add(rail);
+    const fraction = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
+    const width = fraction * 100 + "%";
+    if (rail.style.getPropertyValue("--lh-slider-percent") !== width) rail.style.setProperty("--lh-slider-percent", width);
+  }
+
+  function sliderValue(action, state) {
+    const seek = action === "seek";
+    const drag = sliderDrag?.action === action ? sliderDrag : null;
+    const preview = sliderPreview.get(action);
+    for (const pending of [drag, preview]) {
+      if (pending && (!seek || pending.track === state?.current?.id)) return pending.value;
     }
-    const handle = root.querySelector(".progress-bar__slider");
-    if (handle) {
-      if (!undo.has(handle)) undo.set(handle, new Map());
-      if (!undo.get(handle).has("style")) undo.get(handle).set("style", handle.getAttribute("style"));
-      handle.style.left = fraction * 100 + "%";
-    }
+    return seek ? state?.saved.position || 0 : state?.saved.volume ?? 100;
+  }
+
+  function seekLength(state) {
+    return state?.duration || state?.current?.duration || 0;
+  }
+
+  function canSeek(state) {
+    return Boolean(state?.active && !state.loading && seekLength(state) > 0);
+  }
+
+  function setSliderValue(action, value, track) {
+    const preview = { value, track };
+    sliderPreview.set(action, preview);
+    bridge.command(action, { value, ...(track && { id:track }) }).finally(() => {
+      if (sliderPreview.get(action) === preview) sliderPreview.delete(action);
+      schedule();
+    });
+    schedule();
   }
 
   function times(bar, position, length) {
@@ -312,6 +342,22 @@
     const duration = bar.querySelector('[data-testid="playback-duration"]');
     attr(elapsed, "data-lh-clock", bridge.clock(position));
     attr(duration, "data-lh-clock", bridge.clock(length));
+  }
+
+  function transportIcon(button, icon) {
+    const native = button.querySelector("svg:not(.lh-control-icon svg)");
+    let display = button.querySelector(".lh-control-icon");
+    if (!display) {
+      display = owned("span", "lh-control-icon");
+      display.setAttribute("aria-hidden", "true");
+    }
+    if (native && display.parentElement !== native.parentElement) native.after(display);
+    else if (!display.isConnected) button.append(display);
+    button.querySelectorAll("svg:not(.lh-control-icon svg)").forEach(svg => attr(svg, "data-lh-native-icon", ""));
+    if (display.dataset.icon !== icon) {
+      display.dataset.icon = icon;
+      display.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">' + icon + "</svg>";
+    }
   }
 
   function transport() {
@@ -327,22 +373,15 @@
       attr(button, "aria-disabled", "false");
       if (action === "toggle") {
         attr(button, "aria-label", state?.loading ? "Loading local track" : state?.playing ? "Pause local playback" : "Play local music");
-        const icon = bridge.playbackIcon(state?.playing);
-        const native = button.querySelector("svg:not(.lh-control-icon svg)");
-        let display = button.querySelector(".lh-control-icon");
-        if (!display) {
-          display = owned("span", "lh-control-icon");
-          display.setAttribute("aria-hidden", "true");
-          if (native) native.after(display);
-          else button.append(display);
-        } else if (native && display.parentElement !== native.parentElement) {
-          native.after(display);
-        }
-        button.querySelectorAll("svg:not(.lh-control-icon svg)").forEach(svg => attr(svg, "data-lh-native-icon", ""));
-        if (display.dataset.icon !== icon) {
-          display.dataset.icon = icon;
-          display.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">'+icon+"</svg>";
-        }
+        transportIcon(button, bridge.playbackIcon(state?.playing));
+      }
+      if (action === "mute") {
+        attr(button, "aria-label", saved.muted ? "Unmute local playback" : "Mute local playback");
+        const speaker = '<path d="M1 6h3l4-3v10l-4-3H1z"/>';
+        const sound = saved.muted || saved.volume === 0
+          ? '<path d="m10 6 4 4m0-4-4 4" stroke="currentColor" stroke-width="1.4" fill="none"/>'
+          : '<path d="M10 5.5a3.8 3.8 0 0 1 0 5m2-7a6.6 6.6 0 0 1 0 9" stroke="currentColor" stroke-width="1.25" fill="none"/>';
+        transportIcon(button, speaker + sound);
       }
       if (action === "shuffle") attr(button, "aria-checked", String(Boolean(saved.shuffle)));
       if (action === "repeat") attr(button, "aria-checked", String(Boolean(saved.repeat && saved.repeat !== "off")));
@@ -381,10 +420,11 @@
     }
     const progress = bar.querySelector(progressSelector);
     const volume = bar.querySelector(volumeSelector);
-    const position = saved.position || 0;
-    const length = track?.duration || 0;
-    slider(progress, sliderDrag?.action === "seek" ? sliderDrag.fraction : length ? Math.min(1,position/length) : 0, bridge.clock(position), length);
-    slider(volume, sliderDrag?.action === "volume" ? sliderDrag.fraction : (saved.muted ? 0 : saved.volume ?? 100)/100, String(saved.volume ?? 100)+"%", 100);
+    const position = sliderValue("seek", state);
+    const length = seekLength(state);
+    const level = sliderValue("volume", state);
+    slider(progress, position, bridge.clock(position), length, canSeek(state));
+    slider(volume, level, (saved.muted ? "Muted, " : "") + Math.round(level) + "%", 100, true);
     times(bar, position, length);
     return Boolean(bar.querySelector('[data-testid="control-button-playpause"]'));
   }
@@ -495,32 +535,40 @@
     if (!active || event.button !== 0 || !(event.target instanceof Element)) return;
     const bar = event.target.closest(barSelector);
     if (!bar || event.target.closest("button")) return;
-    const zone = event.target.closest(progressSelector+","+volumeSelector);
-    if (!zone) return;
-    const rail = zone.querySelector(".progress-bar,.x-progressBar-progressBarBg") || zone;
+    const zone = event.target.closest(sliderSelector);
+    if (!zone || sliderDrag) return;
+    const state = bridge.snapshot().state;
+    const action = zone.matches(volumeSelector) ? "volume" : "seek";
+    if (action === "seek" && !canSeek(state)) return;
+    const rail = sliderRail(zone);
     const rect = rail.getBoundingClientRect();
     if (!rect.width) return;
     swallow(event);
-    zone.querySelector('[role="slider"],input[type="range"]')?.focus({ preventScroll: true });
-    sliderDrag = { pointer: event.pointerId, rect, action: zone.matches(volumeSelector) ? "volume" : "seek", fraction: 0 };
+    zone.querySelector(sliderInputSelector)?.focus({ preventScroll: true });
+    try { rail.setPointerCapture?.(event.pointerId); } catch { /* The document still tracks the pointer. */ }
+    sliderDrag = { pointer:event.pointerId, rect, action, value:0,
+      max:action === "volume" ? 100 : seekLength(state), track:action === "seek" ? state.current.id : undefined };
     move(event);
   }
 
   function move(event) {
     if (!sliderDrag || event.pointerId !== sliderDrag.pointer) return;
-    sliderDrag.fraction = Math.max(0, Math.min(1,(event.clientX-sliderDrag.rect.left)/sliderDrag.rect.width));
+    swallow(event);
+    const {rect,max,action} = sliderDrag;
+    const value = Math.max(0, Math.min(1,(event.clientX - rect.left) / rect.width)) * max;
+    sliderDrag.value = action === "volume" ? Math.round(value) : value;
     schedule();
   }
 
   function pointerEnd(event) {
     if (!sliderDrag || event.pointerId !== sliderDrag.pointer) return;
-    const { action, fraction } = sliderDrag;
+    if (event.type === "pointerup") move(event);
+    const { action, value, track } = sliderDrag;
     sliderDrag = null;
-    if (event.type !== "pointercancel" && active) {
+    if (event.type === "pointerup" && active) {
       swallow(event);
       const state = bridge.snapshot().state;
-      if (action === "volume") bridge.command(action, { value: Math.round(fraction*100) });
-      else if (state?.active && state.current?.duration) bridge.command(action, {value: fraction*state.current.duration});
+      if (action === "volume" || (canSeek(state) && state.current.id === track)) setSliderValue(action, value, track);
     }
     schedule();
   }
@@ -532,17 +580,21 @@
       if (event.key === "Escape") { clearSearch(); visit("home"); }
       return;
     }
-    if (event.target.closest("input,textarea,button,[contenteditable=true]") && !event.target.closest('[role="slider"]')) return;
-    if (event.key === " " && !event.target.closest('[role="slider"]')) {
+    const focus = event.target.closest(sliderInputSelector);
+    if (event.target.closest("input,textarea,button,[contenteditable=true]") && !focus) return;
+    if (event.key === " " && !focus) {
       swallow(event); perform("toggle"); return;
     }
-    const zone = event.target.closest(progressSelector+","+volumeSelector);
+    const zone = focus?.closest(sliderSelector);
     const state = bridge.snapshot().state;
-    const amount = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
-    if (!zone || !amount || !zone.closest(barSelector)) return;
+    const amount = { ArrowLeft:-5, ArrowDown:-5, ArrowRight:5, ArrowUp:5, PageUp:10, PageDown:-10 }[event.key];
+    if (!zone?.closest(barSelector) || (amount === undefined && !["Home","End"].includes(event.key))) return;
     swallow(event);
-    if (zone.matches(volumeSelector)) bridge.command("volume", { value: Math.min(100,Math.max(0,(state?.saved.volume ?? 100)+amount*5)) });
-    else if (state?.active && state.current?.duration) bridge.command("seek", { value:Math.min(state.current.duration,Math.max(0,state.saved.position+amount*5)) });
+    const action = zone.matches(volumeSelector) ? "volume" : "seek";
+    if (action === "seek" && !canSeek(state)) return;
+    const max = action === "volume" ? 100 : seekLength(state);
+    const value = event.key === "Home" ? 0 : event.key === "End" ? max : sliderValue(action,state) + amount;
+    setSliderValue(action, Math.max(0,Math.min(max,value)), action === "seek" ? state.current.id : undefined);
   }
 
   function panelContent(kind) {
@@ -741,11 +793,11 @@
       quality.textContent=bridge.quality(track);
       changeIcon(play,state?.playing ? "Pause" : "Play");
       play.disabled=Boolean(state?.loading);
-      seek.max=String(track?.duration || 0);
-      seek.disabled=!state?.active;
+      seek.max=String(seekLength(state));
+      seek.disabled=!canSeek(state);
       if (!("dragging" in seek.dataset)) seek.value=String(state?.saved.position || 0);
       if (!("dragging" in volume.dataset)) volume.value=String(state?.saved.volume ?? 100);
-      clock.textContent=bridge.clock(state?.saved.position)+" / "+bridge.clock(track?.duration);
+      clock.textContent=bridge.clock(state?.saved.position)+" / "+bridge.clock(seekLength(state));
       const key=track?.art ? track.id+"/"+track.art : "";
       if (key!==artKey) { artKey=key; cover.removeAttribute("src"); localArtwork(cover,key); }
       cover.hidden=!key;
@@ -821,6 +873,12 @@
     document.addEventListener("pointermove",move,true);
     document.addEventListener("pointerup",pointerEnd,true);
     document.addEventListener("pointercancel",pointerEnd,true);
+    document.addEventListener("lostpointercapture",pointerEnd,true);
+    window.addEventListener("blur",() => {
+      if (!sliderDrag) return;
+      sliderDrag = null;
+      schedule();
+    });
     for (const eventType of ["mousedown", "mouseup", "wheel", "dragstart"]) {
       document.addEventListener(eventType,event => {
         if (active && event.target instanceof Element && event.target.closest(barSelector) &&

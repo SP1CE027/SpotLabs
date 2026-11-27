@@ -113,3 +113,62 @@ test("collection duration and track position use independent formats", () => {
   assert.equal(bridge.clock(225), "3:45");
   assert.notEqual(bridge.playbackIcon(true), bridge.playbackIcon(false));
 });
+
+async function setupSliders() {
+  class Element {
+    constructor(action, kind = "input") { Object.assign(this, {action, kind}); }
+    closest(selector) {
+      if (selector.includes('data-testid="now-playing-bar"')) return this;
+      if (selector.includes('data-testid="volume-bar"')) return new Element(this.action,"zone");
+      if (selector.includes('input[type="range"]') && this.kind === "input") return this;
+      return null;
+    }
+    matches(selector) { return selector.includes('data-testid="volume-bar"') && this.action === "volume"; }
+    querySelector(selector) {
+      if (selector === ".progress-bar") return new Element(this.action, "rail");
+      return selector.includes('input[type="range"]') ? new Element(this.action) : null;
+    }
+    getBoundingClientRect() { return {left:10,width:100}; }
+    focus() {}
+  }
+  const callbacks = new Map();
+  const commands = [];
+  const status = {state:{saved:{volume:40,position:80}, current:{id:"first",duration:110}, active:true,duration:100}};
+  const bridge = {
+    command: (action, fields) => { commands.push({action,...fields}); return new Promise(() => {}); },
+    snapshot: () => status, publish: change => Object.assign(status,change),
+    subscribe() {}, pauseSpotify() {}
+  };
+  const window = {LocalHiFi:bridge, addEventListener() {}};
+  vm.runInNewContext(readFileSync(join(__dirname,"../client/shell.js"),"utf8"), {
+    window, Element,
+    document:{createElement:()=>({}),head:{append(){}},querySelector:()=>null,addEventListener:(event,callback)=>callbacks.set(event,callback)},
+    Spicetify:{Platform:{History:{location:{pathname:"/local-hifi"}}}},
+    localStorage:{getItem:()=>null,setItem(){}},
+    MutationObserver:class { observe() {} },
+    requestAnimationFrame() {}
+  });
+  await window.LocalHiFiShell.changeMode(true);
+  function emit(type, action, fields) {
+    callbacks.get(type)({type, target:new Element(action), button:0, pointerId:1,
+      preventDefault(){}, stopImmediatePropagation(){}, ...fields});
+  }
+  return {commands, status, emit};
+}
+
+test("keyboard volume steps accumulate while previous requests are pending", async () => {
+  const {commands, emit} = await setupSliders();
+  emit("keydown","volume",{key:"ArrowRight"});
+  emit("keydown","volume",{key:"ArrowRight"});
+  assert.deepEqual(commands, [{action:"volume",value:45},{action:"volume",value:50}]);
+});
+
+test("seek uses release coordinates and refuses a drag started on a different track", async () => {
+  const {commands, status, emit} = await setupSliders();
+  emit("pointerdown","seek",{clientX:20});
+  emit("pointerup","seek",{clientX:90});
+  emit("pointerdown","seek",{clientX:20});
+  status.state.current={id:"second",duration:75};
+  emit("pointerup","seek",{clientX:80});
+  assert.deepEqual(commands, [{action:"seek",value:80,id:"first"}]);
+});

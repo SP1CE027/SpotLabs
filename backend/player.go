@@ -64,6 +64,7 @@ type State struct {
 	Session        string      `json:"session"`
 	Saved          Saved       `json:"saved"`
 	Current        *Track      `json:"current"`
+	Duration       float64     `json:"duration"`
 	Playing        bool        `json:"playing"`
 	Active         bool        `json:"active"`
 	Loading        bool        `json:"loading"`
@@ -136,9 +137,13 @@ func (p *Player) state() State {
 	}
 	if current.ID != "" {
 		state.Current = &current
+		state.Duration = current.Duration
 	}
 	if state.Active && !p.loading {
 		state.Playing = p.isPlaying()
+		if duration := p.mpv.number("duration"); duration > 0 {
+			state.Duration = duration
+		}
 		d := &state.Diagnostics
 		d.Output = p.mpv.property("current-ao")
 		d.OutputRate = int(p.mpv.number("audio-out-params/samplerate"))
@@ -413,10 +418,14 @@ func (p *Player) applyLocked(op operation) error {
 		}
 		return nil
 	case "seek":
-		if p.active.ID == "" || op.Value < 0 || op.Value > p.mpv.number("duration") {
+		if p.active.ID == "" || p.loading || (op.ID != "" && op.ID != p.active.ID) || op.Value < 0 || op.Value > p.mpv.number("duration") {
 			return errors.New("invalid playback position")
 		}
-		return p.mpv.command("seek", number(op.Value), "absolute+exact")
+		if err := p.mpv.command("seek", number(op.Value), "absolute+exact"); err != nil {
+			return err
+		}
+		p.saved.Position = op.Value
+		return nil
 	case "next":
 		return p.next(false)
 	case "previous":

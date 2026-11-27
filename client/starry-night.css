@@ -90,6 +90,11 @@ body {
 .lh-library-quick:is(:hover,[aria-expanded=true]) { background:#202939; }
 .lh-library-chevron { display:flex; transition:transform 150ms ease-out; }
 .lh-library-quick[aria-expanded=true] .lh-library-chevron { transform:rotate(180deg); }
+.lh-local-mode [data-lh-slider] {
+  --progress-bar-transform:var(--lh-slider-percent,0%) !important;
+}
+.lh-local-mode [data-lh-slider="enabled"] { cursor:pointer; touch-action:none; }
+.lh-local-mode [data-lh-slider="disabled"] { cursor:default; }
 .main-yourLibraryX-libraryContainer:has(.main-yourLibraryX-headerIsCollapsed) .lh-library-quick {
   justify-content:center; width:44px; margin-inline:auto; padding:0;
 }
