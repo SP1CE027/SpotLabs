@@ -328,11 +328,15 @@
       if (action === "toggle") {
         attr(button, "aria-label", state?.loading ? "Loading local track" : state?.playing ? "Pause local playback" : "Play local music");
         const icon = bridge.playbackIcon(state?.playing);
+        const native = button.querySelector("svg:not(.lh-control-icon svg)");
         let display = button.querySelector(".lh-control-icon");
         if (!display) {
           display = owned("span", "lh-control-icon");
           display.setAttribute("aria-hidden", "true");
-          button.append(display);
+          if (native) native.after(display);
+          else button.append(display);
+        } else if (native && display.parentElement !== native.parentElement) {
+          native.after(display);
         }
         button.querySelectorAll("svg:not(.lh-control-icon svg)").forEach(svg => attr(svg, "data-lh-native-icon", ""));
         if (display.dataset.icon !== icon) {
