@@ -40,4 +40,6 @@ The launcher lives under %LOCALAPPDATA%/SpotLabs. The previous runtime location,
 
 Setup chooses an available loopback port and verifies the identity and audio readiness of the backend it started before patching Spotify. Startup is registered for the current Windows user. The installer log and backend log are available under %LOCALAPPDATA%\SpotifyLocalHiFi as installer.log and backend.log.
 
+Run the EXE again to access the repair, launch, and uninstall options. [Setup maintenance screen](https://github.com/SP1CE027/SpotLabs/blob/main/assets/screenshots/installer/02-maintenance.jpg)
+
 Test fresh setup, upgrade, rollback, both playback modes, and appearance on the current signed Spotify Desktop before releasing a new version. Commit the tested state, push an approved tag and dispatch the release workflow against that tag. It creates a draft for download and checksum verification before publication.
