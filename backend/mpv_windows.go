@@ -11,9 +11,10 @@ import (
 )
 
 type mpv struct {
-	handle uintptr
-	dll    *syscall.DLL
-	api    map[string]*syscall.Proc
+	handle       uintptr
+	dll          *syscall.DLL
+	api          map[string]*syscall.Proc
+	startedEntry int64
 }
 
 func newMpv(dir string) (*mpv, error) {
@@ -203,16 +204,25 @@ type endFile struct {
 	entry        int64
 }
 
-func (m *mpv) events() []endFile {
+func (m *mpv) events() ([]endFile, int64) {
 	var ended []endFile
+	var loaded int64
 	for {
 		ptr, _, _ := m.api["wait_event"].Call(m.handle, 0)
 		event := (*engineEvent)(unsafe.Pointer(ptr))
-		if event.id == 0 {
-			return ended
-		}
-		if event.id == 7 && event.data != 0 {
-			ended = append(ended, *(*endFile)(unsafe.Pointer(event.data)))
+		switch event.id {
+		case 0: // MPV_EVENT_NONE
+			return ended, loaded
+		case 6: // MPV_EVENT_START_FILE
+			if event.data != 0 {
+				m.startedEntry = *(*int64)(unsafe.Pointer(event.data))
+			}
+		case 7: // MPV_EVENT_END_FILE
+			if event.data != 0 {
+				ended = append(ended, *(*endFile)(unsafe.Pointer(event.data)))
+			}
+		case 8: // MPV_EVENT_FILE_LOADED
+			loaded = m.startedEntry
 		}
 	}
 }

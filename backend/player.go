@@ -93,6 +93,7 @@ type Player struct {
 	active     Track
 	entry      int64
 	loading    bool
+	fileLoaded bool
 	ended      bool
 	lastError  string
 	fallback   bool
@@ -237,6 +238,7 @@ func (p *Player) start(id string, position float64, paused, recoverOutput bool) 
 		return err
 	}
 	p.entry = int64(p.mpv.number("playlist/0/id"))
+	p.fileLoaded = false
 	p.saved.Current, p.saved.Position = id, position
 	p.ended = false
 	p.active, p.loading, p.started = track, true, time.Now()
@@ -343,7 +345,7 @@ func (p *Player) fallbackOrFail() {
 func (p *Player) tick() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ended := p.mpv.events()
+	ended, loadedEntry := p.mpv.events()
 	if p.active.ID == "" {
 		return
 	}
@@ -373,7 +375,11 @@ func (p *Player) tick() {
 	}
 	ready := p.mpv.property("current-ao") == "wasapi" && p.mpv.number("audio-out-params/samplerate") > 0
 	if p.loading {
-		if !ready {
+		if loadedEntry != 0 && (loadedEntry == p.entry || p.mpv.property("path") == p.active.path) {
+			p.fileLoaded = true
+			p.entry = loadedEntry
+		}
+		if !p.fileLoaded || !ready {
 			if time.Since(p.started) > 7*time.Second {
 				p.fallbackOrFail()
 			}

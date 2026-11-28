@@ -411,11 +411,13 @@
     }
     const widget = bar.querySelector('[data-testid="now-playing-widget"],[data-testid="now-playing-widget-v2"]');
     const key = track ? track.id + "/" + (track.art || "") : "empty";
+    const description = track ? "Local Now Playing: " + [track.title, track.artist].filter(Boolean).join(" · ") : "Local Now Playing";
+    attr(widget,"aria-label",description);
     if (widget && (!widget.querySelector(".lh-widget") || artworkKey !== key)) {
       widget.querySelector(".lh-widget")?.remove();
       widget.querySelector(".lh-quality")?.remove();
       attr(widget, "data-lh-widget", "");
-      const now = owned("button", "lh-widget", "Local Now Playing");
+      const now = owned("button", "lh-widget", description);
       now.type = "button";
       const artwork = document.createElement("img");
       artwork.alt = "";
