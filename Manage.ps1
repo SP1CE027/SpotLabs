@@ -14,6 +14,7 @@ $binary = Join-Path $bin 'LocalHiFi.exe'
 $config = Join-Path $base 'config.json'
 . (Join-Path $PSScriptRoot 'packaging/Host.ps1')
 . (Join-Path $PSScriptRoot 'packaging/Dependencies.ps1')
+. (Join-Path $PSScriptRoot 'packaging/Runtime.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'compatibility.json') -Raw | ConvertFrom-Json
 $hostFile = Find-SpotifyDesktop
 $spotify = if ($hostFile) { $hostFile.Directory.FullName } else { Join-Path $env:APPDATA 'Spotify' }
@@ -22,10 +23,8 @@ $spotifyApps = Join-Path $spotify 'Apps'
 $spicetifyBase = Join-Path $env:APPDATA 'spicetify'
 $customApp = Join-Path $spicetifyBase 'CustomApps/local-hifi'
 $spicetify = Join-Path $base 'spicetify/spicetify.exe'
-$taskName = if (Get-ScheduledTask -TaskName 'SpotifyLocalHiFi' -ErrorAction SilentlyContinue) { 'SpotifyLocalHiFi' } else { 'SpotLabs' }
 $supportedSpotifyVersions = $compatibility.supportedSpotify
 $startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Spotify Local HiFi.lnk'
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 function Invoke-Spicetify([string[]]$Arguments) {
@@ -58,9 +57,7 @@ function Current-Backend {
 }
 
 function Stop-Local {
-    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    }
+    Get-OwnedSpotLabsTasks $binary | Stop-ScheduledTask -ErrorAction SilentlyContinue
     $running = Current-Backend
     if ($running) {
         $running | Stop-Process
@@ -68,47 +65,27 @@ function Stop-Local {
     }
 }
 
-function Get-Health {
-    Add-Type -AssemblyName System.Net.Http
-    $settings = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
-    $transport = [Net.Http.HttpClientHandler]::new()
-    $transport.UseProxy = $false
-    $client = [Net.Http.HttpClient]::new($transport)
-    $client.Timeout = [TimeSpan]::FromSeconds(2)
-    $client.DefaultRequestHeaders.Add('Origin','https://xpui.app.spotify.com')
-    $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $settings.Token)
-    try {
-        $client.GetStringAsync("http://127.0.0.1:$($settings.Port)/v1/health").GetAwaiter().GetResult()
-    } catch {
-        Write-Verbose 'The authenticated local health endpoint is unavailable.'
-    } finally {
-        $client.Dispose()
-    }
-}
-
 function Start-Local {
-    if (Current-Backend) { return }
-    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-        Start-ScheduledTask -TaskName $taskName
-    } else {
-        Start-Process -FilePath $binary -WorkingDirectory $bin -WindowStyle Hidden
+    $running = Current-Backend | Select-Object -First 1
+    if (!$running) {
+        Test-SpotLabsRuntime $bin
+        Write-Host 'Starting the audio backend directly in the current Windows account.'
+        try { $running = Start-Process -FilePath $binary -WorkingDirectory $bin -WindowStyle Hidden -PassThru }
+        catch { throw "Windows could not launch LocalHiFi.exe. $($_.Exception.Message)" }
     }
+    $null = Wait-SpotLabsHealth $running $base $compatibility.backendVersion $compatibility.backendProtocol
 }
 
 function Register-Startup {
-    try {
-        $name = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $action = New-ScheduledTaskAction -Execute $binary -WorkingDirectory $bin
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $name
-        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval ([TimeSpan]::FromMinutes(1))
-        $principal = New-ScheduledTaskPrincipal -UserId $name -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Run the SpotLabs audio service for this Windows account.' -Force | Out-Null
-        Remove-ItemProperty -LiteralPath $runKey -Name $taskName -ErrorAction SilentlyContinue
-    } catch {
-        Write-Host 'Task Scheduler registration failed. Using current-user sign-in startup.'
-        New-Item -Path $runKey -Force | Out-Null
-        New-ItemProperty -LiteralPath $runKey -Name $taskName -Value ('"' + $binary + '"') -PropertyType String -Force | Out-Null
+    $name = $spotLabsRunNames[0]
+    $entry = Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -ErrorAction SilentlyContinue
+    if ($entry -and ([string]$entry.$name).Trim('"') -ne $binary) {
+        throw 'An unrelated sign-in entry already uses the SpotLabs.LocalAudio name.'
     }
+    if (!(Test-Path -LiteralPath $spotLabsRunKey)) { New-Item -Path $spotLabsRunKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -Value ('"' + $binary + '"') -PropertyType String -Force | Out-Null
+    Remove-OwnedSpotLabsRunEntries $binary $spotLabsLegacyTaskNames
+    Get-OwnedSpotLabsTasks $binary | Unregister-ScheduledTask -Confirm:$false -ErrorAction Continue
 }
 
 function Confirm-Host {
@@ -148,7 +125,7 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
     New-Item -ItemType Directory -Force $customApp | Out-Null
     $client = $ClientRoot
     Copy-Item -LiteralPath (Join-Path $client 'manifest.json'),(Join-Path $client 'index.js'),(Join-Path $client 'style.css') -Destination $customApp -Force
-    $settings = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+    $settings = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
     $boot = [IO.File]::ReadAllText((Join-Path $client 'boot.js')).Replace('__BRIDGE_PORT__',[string]$settings.Port).Replace('__BRIDGE_TOKEN__',$settings.Token)
     if (Test-Path -LiteralPath (Join-Path $client 'shell.js')) {
         $shell = [IO.File]::ReadAllText((Join-Path $client 'shell.js'))
@@ -189,9 +166,14 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
 switch ($Action) {
     'Install' {
         $null = Confirm-Host
+        $previousSettings = $null
+        if (Test-Path -LiteralPath $config) {
+            try { $previousSettings = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json }
+            catch { Write-Warning 'The previous backend configuration could not be read.' }
+        }
         if (!$MusicRoot) {
-            if (Test-Path -LiteralPath $config) { $MusicRoot = (Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).Root }
-            else { $MusicRoot = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'Spotify' }
+            $MusicRoot = $previousSettings.Root
+            if (!$MusicRoot) { $MusicRoot = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'Spotify' }
         }
         if (!(Test-Path -LiteralPath $MusicRoot)) { $null = New-Item -ItemType Directory -Path $MusicRoot -Force }
         $MusicRoot = (Resolve-Path -LiteralPath $MusicRoot).Path
@@ -200,51 +182,41 @@ switch ($Action) {
         $BuildCache = (Resolve-Path -LiteralPath $BuildCache).Path
         $bundle = Join-Path $BuildCache 'bundle'
         $spSource = Join-Path $BuildCache 'spicetify-runtime'
-        foreach ($item in @('LocalHiFi.exe','libmpv-2.dll','ffprobe.exe','ffmpeg.exe')) {
-            if (!(Test-Path -LiteralPath (Join-Path $bundle $item))) { throw 'Run Build.ps1 to produce the deployment bundle.' }
-        }
+        Test-SpotLabsRuntime $bundle
         if (!(Test-Path -LiteralPath (Join-Path $spSource 'spicetify.exe'))) { throw 'The Spicetify release is missing from the build bundle.' }
         Stop-Local
         New-Item -ItemType Directory -Force -Path $bin, (Split-Path $spicetify -Parent) | Out-Null
         Copy-Item -Path (Join-Path $bundle '*') -Destination $bin -Force
         Copy-Item -Path (Join-Path $spSource '*') -Destination (Split-Path $spicetify -Parent) -Recurse -Force
-        if (Test-Path -LiteralPath $config) { $settings = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json }
-        else {
-            $settings = [ordered]@{
-                Root = $MusicRoot
-                Port = 47284
-                Token = ''
-            }
+        $token = $previousSettings.Token
+        if ($token -cnotmatch '^[a-fA-F0-9]{64}$') {
             $bytes = New-Object byte[] 32
             $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
             try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-            $settings.Token = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
+            $token = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
         }
-        $settings.Root = $MusicRoot
+        $settings = [ordered]@{ Root = $MusicRoot; Port = 0; Token = $token }
         [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Compress), $utf8)
-        Register-Startup
         Start-Local
-        for ($i = 0; $i -lt 10; $i++) {
-            $health = Get-Health
-            if ($health) { break }
-            Start-Sleep -Milliseconds 500
-        }
-        if (!$health) { throw "The backend failed its health check. See $(Join-Path $base 'backend.log')." }
         Set-Client
+        Register-Startup
         if (!$Packaged) { Set-LaunchShortcut }
         Write-Host 'Authenticated backend verified.'
     }
     'Status' {
+        $running = Current-Backend | Select-Object -First 1
         [pscustomobject]@{
             Spotify = $(if(Test-Path -LiteralPath $spotifyExe){ (Get-Item -LiteralPath $spotifyExe).VersionInfo.ProductVersion })
             Spicetify = $(if(Test-Path -LiteralPath $spicetify){ & $spicetify -v })
             Client = Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js')
             StartMenuShortcut = Test-Path -LiteralPath $startMenuLink
-            BackendPid = (Current-Backend).Id
-            Task = (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State
-            Music = $(if(Test-Path -LiteralPath $config){ (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).Root })
+            BackendPid = $running.Id
+            Startup = [bool](Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $spotLabsRunNames[0] -ErrorAction SilentlyContinue)
+            Music = $(if(Test-Path -LiteralPath $config){ (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).Root })
         } | Format-List
-        if (Test-Path -LiteralPath $config) { Get-Health }
+        if ($running) {
+            (Read-SpotLabsHealth $config $running.Id $compatibility.backendVersion $compatibility.backendProtocol).Health
+        }
     }
     'Start' { Start-Local }
     'Stop' { Stop-Local }
@@ -279,17 +251,15 @@ switch ($Action) {
         }
         Stop-Local
         Copy-Item -LiteralPath $oldBackend -Destination $binary -Force
-        Start-Local
+        Start-Process -FilePath $binary -WorkingDirectory $bin -WindowStyle Hidden
         Invoke-Spicetify @('config','custom_apps','marketplace-')
         Set-Client $oldClient
     }
     { $_ -in 'Uninstall','Rollback' } {
         Set-LaunchShortcut -Remove
         Stop-Local
-        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-        }
-        Remove-ItemProperty -LiteralPath $runKey -Name $taskName -ErrorAction SilentlyContinue
+        Get-OwnedSpotLabsTasks $binary | Unregister-ScheduledTask -Confirm:$false
+        Remove-OwnedSpotLabsRunEntries $binary $spotLabsRunNames
         if (Test-Path -LiteralPath $spicetify) {
             Invoke-Spicetify @('config','custom_apps','local-hifi-')
             if (!(Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui.spa'))) {

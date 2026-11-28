@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,14 @@ import (
 
 const origin = "https://xpui.app.spotify.com"
 const bridgeVersion = "1.0.0"
+const bridgeProtocol = "2"
+
+type startupError struct {
+	code int
+	err  error
+}
+
+func (e startupError) Error() string { return e.err.Error() }
 
 type Config struct {
 	Root, Token string
@@ -56,6 +65,10 @@ func saveJSON(path string, value any) error {
 func main() {
 	if err := run(); err != nil {
 		log.Print(err)
+		var startup startupError
+		if errors.As(err, &startup) {
+			os.Exit(startup.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -73,19 +86,6 @@ func run() (runErr error) {
 			return err
 		}
 	}
-	var config Config
-	if err := readJSON(filepath.Join(base, "config.json"), &config); err != nil || !filepath.IsAbs(config.Root) || len(config.Token) != 64 || config.Port < 1024 || config.Port > 65535 {
-		return errors.New("missing or invalid backend configuration")
-	}
-	if err := os.MkdirAll(filepath.Join(base, "art"), 0700); err != nil {
-		return err
-	}
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Port))
-	listener, err := net.Listen("tcp4", address)
-	if err != nil {
-		return fmt.Errorf("cannot bind local control port: %w", err)
-	}
-	defer listener.Close()
 	var file *os.File
 	logPath := filepath.Join(base, "backend.log")
 	if info, err := os.Stat(logPath); err == nil && info.Size() > 1048576 {
@@ -102,12 +102,43 @@ func run() (runErr error) {
 			log.SetOutput(os.Stderr)
 		}()
 	}
-	log.Printf("SpotLabs %s starting on loopback", bridgeVersion)
+	instance, err := lockRuntime(base)
+	if err != nil {
+		return startupError{13, fmt.Errorf("could not lock the backend runtime: %w", err)}
+	}
+	defer instance.Close()
+	var config Config
+	configPath := filepath.Join(base, "config.json")
+	if err := readJSON(configPath, &config); err != nil {
+		return startupError{10, fmt.Errorf("could not read backend configuration: %w", err)}
+	}
+	_, tokenErr := hex.DecodeString(config.Token)
+	if !filepath.IsAbs(config.Root) || len(config.Token) != 64 || tokenErr != nil ||
+		config.Port < 0 || (config.Port > 0 && config.Port < 1024) || config.Port > 65535 {
+		return startupError{10, errors.New("invalid music directory, port or authentication configuration")}
+	}
+	if err := os.MkdirAll(filepath.Join(base, "art"), 0700); err != nil {
+		return startupError{10, fmt.Errorf("could not create the artwork cache: %w", err)}
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Port))
+	listener, err := net.Listen("tcp4", address)
+	if err != nil {
+		return startupError{11, fmt.Errorf("cannot bind local control port: %w", err)}
+	}
+	defer listener.Close()
 	engine, err := newMpv(dir)
 	if err != nil {
-		return err
+		return startupError{12, err}
 	}
 	defer engine.close()
+	address = listener.Addr().String()
+	if config.Port == 0 {
+		config.Port = listener.Addr().(*net.TCPAddr).Port
+		if err := saveJSON(configPath, config); err != nil {
+			return startupError{10, fmt.Errorf("could not save the assigned port: %w", err)}
+		}
+	}
+	log.Printf("SpotLabs %s ready on loopback port %d (PID %d)", bridgeVersion, config.Port, os.Getpid())
 	library := newLibrary(config.Root, dir, base)
 	player := newPlayer(engine, library, base)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -155,7 +186,8 @@ func bridge(config Config, address string, library *Library, player *Player) htt
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
-			respond(w, map[string]string{"version": bridgeVersion, "session": player.session})
+			respond(w, map[string]string{"version": bridgeVersion, "protocol": bridgeProtocol,
+				"pid": strconv.Itoa(os.Getpid()), "audio": "ready", "session": player.session})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/state":
 			player.mu.Lock()
 			query := r.URL.Query()

@@ -14,6 +14,7 @@ $spicetifyConfig = Join-Path $env:APPDATA 'spicetify'
 $manage = Join-Path $source 'Manage.ps1'
 . (Join-Path $PSScriptRoot 'Host.ps1')
 . (Join-Path $PSScriptRoot 'Dependencies.ps1')
+. (Join-Path $PSScriptRoot 'Runtime.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $source 'compatibility.json') -Raw | ConvertFrom-Json
 $spotify = Find-SpotifyDesktop
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -65,28 +66,35 @@ if ($Action -eq 'Launch') {
     return
 }
 
-$lock = [Threading.Mutex]::new($false, 'Local\SpotLabsInstaller')
+$ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$lock = [Threading.Mutex]::new($false, "Global\SpotLabsInstaller-$ownerSid")
 $acquired = $false
 $snapshots = @()
 $started = $false
 $oldBackendRunning = $false
 $wasSpotifyOpen = $false
-$knownTasks = @('SpotLabs','SpotifyLocalHiFi')
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$backend = Join-Path $runtime 'bin/LocalHiFi.exe'
+$logPath = Join-Path $runtime 'installer.log'
+$transcript = $false
 $previousTasks = @{}
 $previousRun = @{}
 $stamp = [guid]::NewGuid().ToString('N')
 try {
     try { $acquired = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
     if (!$acquired) { throw 'Another SpotLabs installation is running.' }
-    $version = Test-SpotifyDesktop $spotify $compatibility
     $Cache = (New-Item -ItemType Directory -Path (Join-Path $runtime 'downloads') -Force).FullName
+    $null = Start-Transcript -LiteralPath $logPath -Append
+    $transcript = $true
+    $version = Test-SpotifyDesktop $spotify $compatibility
+    Write-Host "SpotLabs v1 on Windows $([Environment]::OSVersion.Version), Spotify $version, backend protocol $($compatibility.backendProtocol)."
     $bundle = Join-Path $Cache 'bundle'
     $spRuntime = Join-Path $Cache 'spicetify-runtime'
     $locked = Get-Content -LiteralPath (Join-Path $source 'dependencies.json') -Raw | ConvertFrom-Json
     Write-Host 'Preparing verified runtime dependencies.'
     Copy-NativeRuntime
     Copy-Item -LiteralPath (Join-Path $source 'bin/LocalHiFi.exe') -Destination $bundle -Force
+    Test-SpotLabsRuntime $bundle
+    Write-Host 'Verified Windows x64 executable and DLL headers.'
     if ($Appearance -eq 'StarryNight') {
         $theme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appearance.json') -Raw | ConvertFrom-Json
         $preset = (New-Item -ItemType Directory -Force (Join-Path $Cache 'starrynight')).FullName
@@ -107,14 +115,14 @@ try {
         cli = (Join-Path $runtime 'spicetify')
         settings = (Join-Path $runtime 'config.json')
     }
-    $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $runtime 'bin/LocalHiFi.exe')).Count -gt 0
+    $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backend).Count -gt 0
     $spotifyProcesses = @(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName)
     $wasSpotifyOpen = $spotifyProcesses.Count -gt 0
-    foreach ($name in $knownTasks) {
-        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-            $previousTasks[$name] = Export-ScheduledTask -TaskName $name
-        }
-        $entry = Get-ItemProperty -LiteralPath $runKey -Name $name -ErrorAction SilentlyContinue
+    foreach ($task in Get-OwnedSpotLabsTasks $backend) {
+        $previousTasks[$task.TaskName] = Export-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath
+    }
+    foreach ($name in $spotLabsRunNames) {
+        $entry = Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -ErrorAction SilentlyContinue
         if ($entry) { $previousRun[$name] = $entry.$name }
     }
     foreach ($entry in $paths.GetEnumerator()) {
@@ -146,6 +154,7 @@ try {
     $reason = $_.Exception.Message
     if ($started) {
         try {
+            Write-Host 'Restoring the previous Spotify resources and SpotLabs settings.'
             & $manage Stop
             foreach ($entry in $snapshots) {
                 if (Test-Path -LiteralPath $entry.Path) {
@@ -155,26 +164,28 @@ try {
                     Copy-Item -LiteralPath $entry.Backup -Destination $entry.Path -Recurse -Force
                 }
             }
-            foreach ($name in $knownTasks) {
-                if ($previousTasks.ContainsKey($name)) {
-                    Register-ScheduledTask -TaskName $name -Xml $previousTasks[$name] -Force | Out-Null
-                } elseif (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-                    Unregister-ScheduledTask -TaskName $name -Confirm:$false
-                }
-                if ($previousRun.ContainsKey($name)) {
-                    New-ItemProperty -LiteralPath $runKey -Name $name -Value $previousRun[$name] -PropertyType String -Force | Out-Null
-                } else {
-                    Remove-ItemProperty -LiteralPath $runKey -Name $name -ErrorAction SilentlyContinue
+            foreach ($name in $previousTasks.Keys) {
+                if (!(Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue)) {
+                    Register-ScheduledTask -TaskName $name -TaskPath '\' -Xml $previousTasks[$name] | Out-Null
                 }
             }
-            if ($oldBackendRunning) { & $manage Start }
+            foreach ($name in $spotLabsRunNames) {
+                if ($previousRun.ContainsKey($name)) {
+                    New-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -Value $previousRun[$name] -PropertyType String -Force | Out-Null
+                } else {
+                    Remove-OwnedSpotLabsRunEntries $backend @($name)
+                }
+            }
+            if ($oldBackendRunning) { Start-Process -FilePath $backend -WorkingDirectory (Split-Path $backend -Parent) -WindowStyle Hidden }
             if ($wasSpotifyOpen) { Start-Process -FilePath $spotify.FullName }
         } catch { $reason += "`r`nRecovery requires the saved snapshot at $backup. $($_.Exception.Message)" }
     }
+    if ($transcript) { $reason += [Environment]::NewLine + "Installer log: $logPath" }
     Set-Result $reason
     Write-Error $reason -ErrorAction Continue
     exit 1
 } finally {
+    if ($transcript) { $null = Stop-Transcript }
     if ($acquired) { $lock.ReleaseMutex() }
     $lock.Dispose()
 }

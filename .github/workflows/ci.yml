@@ -19,6 +19,9 @@ jobs:
         run: ./packaging/Get-Compiler.ps1
       - shell: pwsh
         run: ./packaging/Build-Release.ps1
+      - name: Check packaged audio startup on Windows
+        shell: powershell
+        run: ./tests/Test-Startup.ps1 -Bundle "$env:LOCALAPPDATA/SpotLabs/build-cache/bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: spotlabs-windows-x64

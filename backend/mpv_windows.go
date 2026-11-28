@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type mpv struct {
@@ -18,10 +20,12 @@ type mpv struct {
 }
 
 func newMpv(dir string) (*mpv, error) {
-	dll, err := syscall.LoadDLL(filepath.Join(dir, "libmpv-2.dll"))
+	path := filepath.Join(dir, "libmpv-2.dll")
+	handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load bundled libmpv or one of its dependencies: %w", err)
 	}
+	dll := &syscall.DLL{Name: path, Handle: syscall.Handle(handle)}
 	m := &mpv{dll: dll, api: map[string]*syscall.Proc{}}
 	for _, name := range strings.Fields("create initialize set_option_string command get_property_string get_property free_node_contents free terminate_destroy wait_event") {
 		if m.api[name], err = dll.FindProc("mpv_" + name); err != nil {

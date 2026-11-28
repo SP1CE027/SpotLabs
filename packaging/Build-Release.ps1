@@ -30,7 +30,7 @@ foreach ($folder in 'client','docs','licenses') {
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 Copy-Item -LiteralPath (Join-Path $Cache 'bundle/LocalHiFi.exe') -Destination (Join-Path $payload 'bin')
@@ -55,6 +55,7 @@ $commit = git -C $project rev-parse --verify HEAD 2>$null
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $manifest = [ordered]@{
     product='SpotLabs'; version='v1'; architecture='windows-x64'; sourceRevision=$commit
+    backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     supportedSpotify=$compatibility.supportedSpotify; compiler=$compilerVersion
     installDownloads=(Get-Content -LiteralPath (Join-Path $project 'dependencies.json') -Raw | ConvertFrom-Json)
     artifacts=@($artifacts)

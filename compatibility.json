@@ -4,6 +4,8 @@
   "supportedSpotify": ["1.3.10.2586", "1.3.11.2657"],
   "verifiedSpotLabs": ["1.3.11.2657"],
   "spicetify": "2.46.7",
+  "backendVersion": "1.0.0",
+  "backendProtocol": "2",
   "distribution": "Signed Win32 Spotify Desktop",
   "requiredFrontend": ["custom apps", "navigation history", "native now-playing bar"],
   "unknownBuildPolicy": "Launch genuine Spotify and wait for a verified SpotLabs release.",
