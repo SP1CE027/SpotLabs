@@ -334,6 +334,7 @@
 
   function sliderValue(action, state) {
     const seek = action === "seek";
+    if (seek && !state?.current) return 0;
     const drag = sliderDrag?.action === action ? sliderDrag : null;
     const preview = sliderPreview.get(action);
     for (const pending of [drag, preview]) {
