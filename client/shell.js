@@ -23,6 +23,7 @@
   const sliderPreview = new Map();
   const pausedDecorations = new Set();
   const decorativeEffects = ".starrynight-bg-container,.shootingstar,.playback-progressbar";
+  let starField;
   let active = false;
   let switching = false;
   let onlinePath;
@@ -459,6 +460,16 @@
   function update() {
     scheduled = false;
     if (document.hidden) return;
+    const sky = document.querySelector(".starrynight-bg-container");
+    if (sky !== starField) {
+      starField = sky;
+      for (const star of sky?.children || []) {
+        const twinkle = /^twinkle([1-4])$/.exec(star.style.animationName);
+        if (!twinkle) continue;
+        star.dataset.lhTwinkle = twinkle[1];
+        star.style.setProperty("animation-name","none","important");
+      }
+    }
     for (const element of undo.keys()) if (!element.isConnected) undo.delete(element);
     for (const element of localRails) if (!element.isConnected) localRails.delete(element);
     for (const element of localRanges.keys()) if (!element.isConnected) localRanges.delete(element);
@@ -500,7 +511,7 @@
   function updateVisibility() {
     if (document.hidden) {
       for (const animation of document.getAnimations?.() || []) {
-        if (animation.playState === "running" && animation.effect?.target?.closest(decorativeEffects)) {
+        if (animation.playState === "running" && animation.effect?.target?.closest?.(decorativeEffects)) {
           animation.pause();
           pausedDecorations.add(animation);
         }
@@ -999,7 +1010,7 @@
     Spicetify.Player?.addEventListener?.("onplaypause", synchronizeSpotify);
     Spicetify.Player?.addEventListener?.("songchange", synchronizeSpotify);
     bridge.subscribe(schedule);
-    const hostSelectors = barSelector + ",#global-nav-bar," + librarySelector + ",.Root__right-sidebar";
+    const hostSelectors = barSelector + ",#global-nav-bar," + librarySelector + ",.Root__right-sidebar,.starrynight-bg-container";
     new MutationObserver(records => {
       if (scheduled || document.hidden) return;
       for (const {target,addedNodes,removedNodes} of records) {

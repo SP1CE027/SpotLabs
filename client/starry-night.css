@@ -95,7 +95,23 @@ body {
 }
 .lh-local-mode [data-lh-slider="enabled"] { cursor:pointer; touch-action:none; }
 .lh-local-mode [data-lh-slider="disabled"] { cursor:default; }
-.lh-visual-hidden :is(.starrynight-bg-container,.starrynight-bg-container *,.shootingstar,.playback-progressbar *) {
+.starrynight-bg-container [data-lh-twinkle]::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  box-shadow:0 0 8px 2px var(--spice-star-glow);
+  animation:lh-twinkle-glow 5s infinite ease-in-out;
+}
+.starrynight-bg-container [data-lh-twinkle="2"]::before { animation-delay:-1.25s; }
+.starrynight-bg-container [data-lh-twinkle="3"]::before { animation-delay:-2.5s; }
+.starrynight-bg-container [data-lh-twinkle="4"]::before { animation-delay:-3.75s; }
+@keyframes lh-twinkle-glow {
+  0%,15%,90%,100% { opacity:0; }
+  45%,60% { opacity:1; }
+}
+.lh-visual-hidden :is(.starrynight-bg-container,.starrynight-bg-container *,.shootingstar,.playback-progressbar *),
+.lh-visual-hidden .starrynight-bg-container [data-lh-twinkle]::before {
   animation-play-state:paused !important;
 }
 .lh-visual-hidden :is(.starrynight-bg-container,.playback-progressbar img) { visibility:hidden; }
