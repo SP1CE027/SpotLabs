@@ -145,11 +145,14 @@ type mediaStatus struct {
 func (p *Player) mediaStatus() mediaStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.active.ID == "" || p.loading {
+	if p.active.ID == "" {
 		return mediaStatus{}
 	}
 	status := mediaStatus{track: p.active, status: 4}
-	if p.isPlaying() {
+	if p.loading {
+		// Keep the Windows session attached while the next file opens.
+		status.status = 1
+	} else if p.isPlaying() {
 		status.status = 3
 	}
 	if len(p.saved.Queue) > 0 {
@@ -161,10 +164,13 @@ func (p *Player) mediaStatus() mediaStatus {
 func (p *Player) mediaKey(button uint32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.active.ID == "" || p.loading {
+	if p.active.ID == "" {
 		return
 	}
 	command := map[uint32]string{0: "resume", 1: "pause", 2: "stop", 6: "next", 7: "previous"}[button]
+	if p.loading && command == "previous" && len(p.saved.Previous) == 0 {
+		return
+	}
 	if command != "" {
 		if err := p.applyLocked(operation{Action: command}); err != nil {
 			log.Printf("Windows media transport: %v", err)
@@ -233,7 +239,7 @@ func runMediaControls(ctx context.Context, player *Player) {
 	translate := winUser.NewProc("TranslateMessage")
 	dispatch := winUser.NewProc("DispatchMessageW")
 	var lastID, lastArt string
-	var lastStatus, lastNext uintptr
+	var lastStatus, lastNext, lastEnabled uintptr
 	for {
 		select {
 		case <-ctx.Done():
@@ -273,13 +279,16 @@ func runMediaControls(ctx context.Context, player *Player) {
 			lastNext = state.canNext
 		}
 		if state.status != lastStatus {
-			enabled := uintptr(0)
-			if state.status != 0 {
-				enabled = 1
-			}
-			controls.call(11, enabled)
 			controls.call(7, state.status)
 			lastStatus = state.status
+		}
+		enabled := uintptr(0)
+		if state.status != 0 {
+			enabled = 1
+		}
+		if enabled != lastEnabled {
+			controls.call(11, enabled)
+			lastEnabled = enabled
 		}
 	}
 }
