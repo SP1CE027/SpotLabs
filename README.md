@@ -4,7 +4,7 @@
 
 SpotLabs adds a native local music library to Spotify Desktop for Windows. Use the note in Spotify's top bar to switch between your library and Spotify's catalogue. Local playback uses libmpv and WASAPI.
 
-[GitHub Releases](https://github.com/SP1CE027/SpotLabs/releases) · [Compatibility](compatibility.json) · [Build guide](docs/BUILD.md) · [Release notes](docs/RELEASE-v1.md)
+[Download the repaired installer (prerelease)](https://github.com/SP1CE027/SpotLabs/releases/tag/v1-build-61d4a66) · [Compatibility](compatibility.json) · [Build guide](docs/BUILD.md) · [Release notes](docs/RELEASE-v1.md)
 
 ![SpotLabs playing a generated demo library in the StarryNight preset](assets/screenshots/application/01-demo-playlist.jpg)
 
