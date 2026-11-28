@@ -611,7 +611,12 @@
   }
 
   function move(event) {
-    if (!sliderDrag || event.pointerId !== sliderDrag.pointer) return;
+    if (!sliderDrag || event.pointerId !== sliderDrag.pointer) {
+      if (active && event.target instanceof Element && sliderZone(event.target)?.action === "seek") {
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
     swallow(event);
     const {rect,max,action} = sliderDrag;
     const value = Math.max(0, Math.min(1,(event.clientX - rect.left) / rect.width)) * max;
@@ -948,6 +953,14 @@
     document.addEventListener("pointerup",pointerEnd,true);
     document.addEventListener("pointercancel",pointerEnd,true);
     document.addEventListener("lostpointercapture",pointerEnd,true);
+    for (const eventType of ["pointerover","mouseover"]) {
+      document.addEventListener(eventType,event => {
+        if (active && event.target instanceof Element && sliderZone(event.target)?.action === "seek") {
+          // The host tooltip tracks the catalogue timeline even while Local Mode owns the rail.
+          event.stopImmediatePropagation();
+        }
+      },true);
+    }
     document.addEventListener("visibilitychange",updateVisibility);
     window.addEventListener("blur",() => {
       if (!sliderDrag) return;
