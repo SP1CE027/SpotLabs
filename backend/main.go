@@ -158,7 +158,17 @@ func bridge(config Config, address string, library *Library, player *Player) htt
 			respond(w, map[string]string{"version": bridgeVersion, "session": player.session})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/state":
 			player.mu.Lock()
-			respond(w, player.state())
+			query := r.URL.Query()
+			player.background = query.Get("window") == "hidden"
+			state := player.state()
+			if query.Get("session") == state.Session && query.Get("revision") == strconv.FormatUint(state.Revision, 10) &&
+				query.Get("library") == strconv.FormatUint(state.LibraryVersion, 10) {
+				state.Compact = true
+				state.Current = nil
+				state.Saved.Queue, state.Saved.Previous = nil, nil
+				state.Saved.Favorites, state.Saved.History = nil, nil
+			}
+			respond(w, state)
 			player.mu.Unlock()
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/library":
 			version, _ := strconv.ParseUint(r.URL.Query().Get("since"), 10, 64)
@@ -215,11 +225,12 @@ func bridge(config Config, address string, library *Library, player *Player) htt
 				http.Error(w, "invalid command JSON", http.StatusBadRequest)
 				return
 			}
-			if err := player.apply(command); err != nil {
+			player.mu.Lock()
+			if err := player.applyLocked(command); err != nil {
+				player.mu.Unlock()
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 				return
 			}
-			player.mu.Lock()
 			respond(w, player.state())
 			player.mu.Unlock()
 		default:

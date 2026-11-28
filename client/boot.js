@@ -3,24 +3,39 @@
   const base = "http://127.0.0.1:__BRIDGE_PORT__/v1/";
   const headers = { Authorization: "Bearer __BRIDGE_TOKEN__" };
   const listeners = new Set();
+  const artwork = new Map();
+  const artworkRequests = new Map();
+  let artworkBytes = 0;
   let status = { state: null, library: { tracks: [], playlists: [] }, connected: false, error: "", hostBar: false };
+  let libraryView = status;
   let generation = 0;
   let queuedCommands = 0;
   let failures = 0;
   let pending = Promise.resolve();
   let transportPending = false;
+  let pollTimer;
+  let polling = false;
 
   function publish(change) {
+    const previous = status;
     status = { ...status, ...change };
+    const state = status.state;
+    const old = libraryView.state;
+    if (Object.keys(change).some(key => key !== "state" && previous[key] !== status[key]) ||
+        state?.session !== old?.session || state?.revision === undefined || state.revision !== old?.revision ||
+        state.libraryVersion !== old?.libraryVersion || state.phase !== old?.phase || state.error !== old?.error ||
+        state.duration !== old?.duration || (status.panel === "output" && state.diagnostics) ||
+        (!status.hostBar && state?.saved.position !== old?.saved.position)) libraryView = status;
     for (const listener of listeners) {
       try { listener(); } catch (error) { console.warn("Local Music view update failed", error); }
     }
   }
 
   async function request(path, options = {}) {
+    const timeout = AbortSignal.timeout(/^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : 3500);
     const response = await fetch(base + path, {
       ...options, headers: { ...headers, ...options.headers }, credentials: "omit",
-      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(/^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : 3500)
+      redirect: "error", cache: "no-store", signal: options.signal ? AbortSignal.any([timeout,options.signal]) : timeout
     });
     if (!response.ok) throw Error((await response.text()).trim() || "Local audio service returned an error.");
     return response;
@@ -69,13 +84,28 @@
   }
 
   async function poll() {
+    if (polling) return;
+    polling = true;
     const captured = generation;
     const isCurrent = () => !queuedCommands && generation === captured;
     try {
       if (queuedCommands) return;
-      const response = await request("state");
+      const prior = status.state;
+      const query = new URLSearchParams();
+      if (prior?.revision !== undefined) {
+        query.set("session",prior.session);
+        query.set("revision",prior.revision);
+        query.set("library",prior.libraryVersion);
+      }
+      if (document.hidden) query.set("window","hidden");
+      const response = await request(query.size ? "state?" + query : "state");
       const state = await response.json();
       if (!isCurrent()) return;
+      if (state.compact) {
+        const saved = prior.saved;
+        state.current = prior.current;
+        Object.assign(state.saved,{queue:saved.queue,previous:saved.previous,favorites:saved.favorites,history:saved.history});
+      }
       if (!status.state && state.active && (!status.local || state.playing)) {
         await command(status.local ? "pause" : "stop");
       }
@@ -100,12 +130,48 @@
         if (failures >= 2) publish({ connected: false, error: "Local audio service is reconnecting." });
       }
     } finally {
-      setTimeout(poll, failures ? Math.min(4500, 900 * failures) : status.state?.active ? 360 : 1100);
+      polling = false;
+      const visible = !document.hidden || status.miniVisible;
+      const delay = failures ? Math.min(4500, 900 * failures) : status.state?.active
+        ? (visible ? 360 : 2200) : (status.local && visible ? 1100 : 4000);
+      pollTimer = setTimeout(poll, delay);
     }
   }
 
+  document.addEventListener("visibilitychange", () => {
+    if (!polling) {
+      clearTimeout(pollTimer);
+      poll();
+    }
+  });
+  window.addEventListener("pagehide", event => {
+    if (event.persisted || !status.local || !status.state?.active) return;
+    request("command", {method:"POST",headers:{"Content-Type":"application/json"},
+      body:'{"action":"stop"}',keepalive:true}).catch(() => {});
+  });
+
   function readArtwork(path) {
-    return request("art/" + path).then(response => response.blob()).then(URL.createObjectURL);
+    const cached = artwork.get(path);
+    if (cached) {
+      artwork.delete(path);
+      artwork.set(path,cached);
+      return Promise.resolve(URL.createObjectURL(cached));
+    }
+    let download = artworkRequests.get(path);
+    if (!download) {
+      download = request("art/" + path).then(response => response.blob()).then(blob => {
+        artwork.set(path,blob);
+        artworkBytes += blob.size;
+        while (artwork.size > 32 || artworkBytes > 4 * 1024 * 1024) {
+          const oldest = artwork.keys().next().value;
+          artworkBytes -= artwork.get(oldest).size;
+          artwork.delete(oldest);
+        }
+        return blob;
+      }).finally(() => artworkRequests.delete(path));
+      artworkRequests.set(path,download);
+    }
+    return download.then(blob => URL.createObjectURL(blob));
   }
 
   function clock(value) {
@@ -156,11 +222,11 @@
 
   window.LocalHiFi = Object.freeze({
     command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
-    readLyrics: id => request("lyrics/" + id).then(response => response.json()),
+    readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
     saveCover: (id, image) => request("playlist-cover/" + encodeURIComponent(id), {
       method:"POST", headers:{"Content-Type":"image/png"}, body:image
     }).then(() => undefined),
-    snapshot: () => status, publish, playPause,
+    snapshot: () => status, libraryView: () => libraryView, publish, playPause,
     hasPendingCommands: () => queuedCommands > 0,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); }
   });

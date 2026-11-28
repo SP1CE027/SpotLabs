@@ -95,6 +95,10 @@ body {
 }
 .lh-local-mode [data-lh-slider="enabled"] { cursor:pointer; touch-action:none; }
 .lh-local-mode [data-lh-slider="disabled"] { cursor:default; }
+.lh-visual-hidden :is(.starrynight-bg-container,.starrynight-bg-container *,.shootingstar,.playback-progressbar *) {
+  animation-play-state:paused !important;
+}
+.lh-visual-hidden :is(.starrynight-bg-container,.playback-progressbar img) { visibility:hidden; }
 .main-yourLibraryX-libraryContainer:has(.main-yourLibraryX-headerIsCollapsed) .lh-library-quick {
   justify-content:center; width:44px; margin-inline:auto; padding:0;
 }

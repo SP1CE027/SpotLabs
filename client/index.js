@@ -1,6 +1,10 @@
 const react = Spicetify.React;
 const h = react.createElement;
 const { useEffect, useMemo, useState } = react;
+const artworkObservers = new Map();
+const artworkObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) artworkObservers.get(entry.target)?.(entry.isIntersecting);
+}, {rootMargin:"280px"});
 
 function render() {
   return h(LocalRoot);
@@ -24,16 +28,18 @@ function Artwork({ bridge, path, size = "", onColor }) {
   const [visible, setVisible] = useState(false);
   const ref = react.useRef(null);
   useEffect(() => {
-    if (!path || !ref.current) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    }, {rootMargin:"100px"});
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [path]);
+    const element = ref.current;
+    if (!element) return;
+    artworkObservers.set(element, near => {
+      setVisible(near);
+      if (!near) setImage(null);
+    });
+    artworkObserver.observe(element);
+    return () => {
+      artworkObservers.delete(element);
+      artworkObserver.unobserve(element);
+    };
+  }, []);
   useEffect(() => {
     let live = true;
     let source;
@@ -59,7 +65,7 @@ function Artwork({ bridge, path, size = "", onColor }) {
     onColor("rgb("+total.map(channel=>Math.round(channel/64)).join(",")+")");
   }
   return h("span", { className:"lh-art " + size, ref, "aria-hidden":true },
-    image?.path === path ? h("img", { src:image.source, alt:"", onLoad:sample }) : "♫");
+    visible && image?.path === path ? h("img", { src:image.source, alt:"", onLoad:sample }) : "♫");
 }
 
 function control(label, action, props = {}) {
@@ -125,7 +131,7 @@ function collectionIcon(name, native = name) {
 }
 
 function LocalLibrary({ bridge }) {
-  const status = react.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
+  const status = react.useSyncExternalStore(bridge.subscribe, bridge.libraryView);
   const { state, library, connected, error, hostBar, hostLibrary } = status;
   const collection = status.view || "home";
   const panel = status.panel || "";
@@ -319,8 +325,10 @@ function LocalLibrary({ bridge }) {
   const albums = openGroups ? [...new Map(filtered.filter(track => track.album).map(track => [albumKey(track),track])).values()].slice(0,6) : [];
   const artists = openGroups ? [...new Set(filtered.map(track => track.artist).filter(Boolean))].slice(0,6) : [];
   const isHome = collection === "home" && !terms.length && !panel;
-  const homeAlbums = [...new Map(tracks.filter(track=>track.album).map(track=>[albumKey(track),track])).values()].slice(0,8);
-  const homeArtists = [...new Map(tracks.filter(track=>track.artist).map(track=>[track.artist,track])).values()].slice(0,8);
+  const homeAlbums = useMemo(() => isHome ?
+    [...new Map(tracks.filter(track=>track.album).map(track=>[albumKey(track),track])).values()].slice(0,8) : [], [tracks,isHome]);
+  const homeArtists = useMemo(() => isHome ?
+    [...new Map(tracks.filter(track=>track.artist).map(track=>[track.artist,track])).values()].slice(0,8) : [], [tracks,isHome]);
   function homeShelf(label, tiles) {
     return tiles.length ? h("section",{className:"lh-home-shelf"},
       h("h2",null,label),h("div",{className:"lh-home-grid"}, ...tiles.map(({key,title,art,go}) =>

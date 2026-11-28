@@ -20,9 +20,11 @@ function deferred() {
 function setup() {
   const timers = [];
   const requests = [];
-  const window = {};
+  const window = {addEventListener() {}};
   vm.runInNewContext(source, {
-    window, AbortSignal,
+    window, AbortSignal, URLSearchParams,
+    document:{hidden:false,addEventListener(){}},
+    clearTimeout() {},
     Spicetify:{Player:{}},
     setTimeout: callback => timers.push(callback),
     fetch: (url, options) => {
@@ -101,6 +103,26 @@ test("late library JSON cannot overwrite a newer command's state", async () => {
   assert.equal(bridge.snapshot().library.version, 1);
 });
 
+test("compact polls keep library views stable while updating the playback clock", async () => {
+  const {bridge,timers,requests} = setup();
+  bridge.publish({hostBar:true});
+  const initial = {...state(false),revision:2,phase:"paused",saved:{position:10,queue:["next"],favorites:{[track.id]:true}}};
+  requests.shift().resolve(response(initial));
+  await nextTurn();
+  requests.shift().resolve(response(library));
+  await nextTurn();
+  const view = bridge.libraryView();
+  timers.shift()();
+  const poll = requests.shift();
+  assert.equal(poll.path,"state?session=test&revision=2&library=1");
+  poll.resolve(response({...initial,compact:true,current:null,saved:{position:11,queue:null,favorites:null}}));
+  await nextTurn();
+  assert.equal(bridge.snapshot().state.saved.position,11);
+  assert.deepEqual(bridge.snapshot().state.saved.queue,["next"]);
+  assert.equal(bridge.snapshot().state.current,track);
+  assert.equal(bridge.libraryView(),view);
+});
+
 test("collection duration and track position use independent formats", () => {
   const {bridge} = setup();
   for (const [seconds, formatted] of [
@@ -116,21 +138,37 @@ test("collection duration and track position use independent formats", () => {
 
 async function setupSliders() {
   class Element {
-    constructor(action, kind = "input") { Object.assign(this, {action, kind}); }
+    constructor(selectors, parent) {
+      Object.assign(this, {selectors, parent});
+      this.children = [];
+      parent?.children.push(this);
+    }
     closest(selector) {
-      if (selector.includes('data-testid="now-playing-bar"')) return this;
-      if (selector.includes('data-testid="volume-bar"')) return new Element(this.action,"zone");
-      if (selector.includes('input[type="range"]') && this.kind === "input") return this;
+      return this.matches(selector) ? this : this.parent?.closest(selector) ?? null;
+    }
+    matches(selector) { return selector.split(",").some(key => this.selectors.includes(key.trim())); }
+    querySelector(selector) {
+      for (const child of this.children) {
+        const match = child.matches(selector) ? child : child.querySelector(selector);
+        if (match) return match;
+      }
       return null;
     }
-    matches(selector) { return selector.includes('data-testid="volume-bar"') && this.action === "volume"; }
-    querySelector(selector) {
-      if (selector === ".progress-bar") return new Element(this.action, "rail");
-      return selector.includes('input[type="range"]') ? new Element(this.action) : null;
-    }
+    contains(element) { return element === this || !!element.parent && this.contains(element.parent); }
     getBoundingClientRect() { return {left:10,width:100}; }
     focus() {}
   }
+  class HTMLInputElement extends Element {
+    constructor(parent) {
+      super(['input[type="range"]', 'input'],parent);
+      this.type = "range";
+    }
+  }
+  const bar = new Element(['[data-testid="now-playing-bar"]']);
+  const volume = new Element(['.playback-progressbar'],new Element(['[data-testid="volume-bar"]'],bar));
+  const seek = new Element(['.playback-progressbar','[data-testid="playback-progressbar"]'],bar);
+  const inputs = {seek:new HTMLInputElement(seek),volume:new HTMLInputElement(volume)};
+  for (const wrapper of [volume,seek]) new Element([".progress-bar"],wrapper);
   const callbacks = new Map();
   const commands = [];
   const status = {state:{saved:{volume:40,position:80}, current:{id:"first",duration:110}, active:true,duration:100}};
@@ -141,8 +179,9 @@ async function setupSliders() {
   };
   const window = {LocalHiFi:bridge, addEventListener() {}};
   vm.runInNewContext(readFileSync(join(__dirname,"../client/shell.js"),"utf8"), {
-    window, Element,
-    document:{createElement:()=>({}),head:{append(){}},querySelector:()=>null,addEventListener:(event,callback)=>callbacks.set(event,callback)},
+    window, Element, HTMLInputElement,
+    document:{createElement:()=>({}),head:{append(){}},querySelector:()=>null,documentElement:{classList:{toggle(){}}},
+      addEventListener:(event,callback)=>callbacks.set(event,callback)},
     Spicetify:{Platform:{History:{location:{pathname:"/local-hifi"}}}},
     localStorage:{getItem:()=>null,setItem(){}},
     MutationObserver:class { observe() {} },
@@ -150,7 +189,9 @@ async function setupSliders() {
   });
   await window.LocalHiFiShell.changeMode(true);
   function emit(type, action, fields) {
-    callbacks.get(type)({type, target:new Element(action), button:0, pointerId:1,
+    const target = inputs[action];
+    if (fields.value !== undefined) target.valueAsNumber = fields.value;
+    callbacks.get(type)({type, target, button:0, pointerId:1,
       preventDefault(){}, stopImmediatePropagation(){}, ...fields});
   }
   return {commands, status, emit};
@@ -171,4 +212,18 @@ test("seek uses release coordinates and refuses a drag started on a different tr
   status.state.current={id:"second",duration:75};
   emit("pointerup","seek",{clientX:80});
   assert.deepEqual(commands, [{action:"seek",value:80,id:"first"}]);
+});
+
+test("the nested volume slider routes pointer and input events only to volume", async () => {
+  const {commands, emit} = await setupSliders();
+  emit("pointerdown","volume",{clientX:50});
+  emit("pointermove","volume",{clientX:62});
+  emit("pointerup","volume",{clientX:70});
+  emit("input","volume",{value:32});
+  emit("input","seek",{value:18});
+  assert.deepEqual(commands, [
+    {action:"volume",value:60},
+    {action:"volume",value:32},
+    {action:"seek",value:18,id:"first"}
+  ]);
 });

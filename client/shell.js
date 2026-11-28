@@ -6,9 +6,9 @@
   const librarySelector = ".main-yourLibraryX-libraryRootlist";
   const searchSelector = "#global-nav-bar .main-globalNav-searchInputSection input";
   const barSelector = '[data-testid="now-playing-bar"]';
-  const progressSelector = '[data-testid="playback-progressbar"],.playback-progressbar';
+  const progressSelector = '[data-testid="playback-progressbar"]';
   const volumeSelector = '[data-testid="volume-bar"]';
-  const sliderSelector = progressSelector + "," + volumeSelector;
+  const progressFallback = ".playback-progressbar";
   const sliderInputSelector = '[role="slider"],input[type="range"]';
   const ids = {
     "control-button-playpause": "toggle", "control-button-skip-back": "previous",
@@ -21,6 +21,8 @@
   const localRails = new Set();
   const localRanges = new Map();
   const sliderPreview = new Map();
+  const pausedDecorations = new Set();
+  const decorativeEffects = ".starrynight-bg-container,.shootingstar,.playback-progressbar";
   let active = false;
   let switching = false;
   let onlinePath;
@@ -295,6 +297,16 @@
     return zone?.querySelector(".progress-bar") || zone?.querySelector(".x-progressBar-progressBarBg") || zone;
   }
 
+  function sliderZone(target) {
+    const bar = target?.closest(barSelector);
+    if (!bar) return null;
+    // Spotify uses the playback-progressbar class inside its volume component too.
+    const volume = target.closest(volumeSelector);
+    if (volume && bar.contains(volume)) return { element:volume, action:"volume" };
+    const progress = target.closest(progressSelector) || target.closest(progressFallback);
+    return progress && bar.contains(progress) ? { element:progress, action:"seek" } : null;
+  }
+
   function slider(root, value, label, max, enabled) {
     if (!root) return;
     const native = root.matches(sliderInputSelector) ? root : root.querySelector(sliderInputSelector);
@@ -429,7 +441,8 @@
       }
       artworkKey = key;
     }
-    const progress = bar.querySelector(progressSelector);
+    const progress = bar.querySelector(progressSelector) ||
+      [...bar.querySelectorAll(progressFallback)].find(element => !element.closest(volumeSelector));
     const volume = bar.querySelector(volumeSelector);
     const position = sliderValue("seek", state);
     const length = seekLength(state);
@@ -442,12 +455,19 @@
 
   function update() {
     scheduled = false;
+    if (document.hidden) return;
+    for (const element of undo.keys()) if (!element.isConnected) undo.delete(element);
+    for (const element of localRails) if (!element.isConnected) localRails.delete(element);
+    for (const element of localRanges.keys()) if (!element.isConnected) localRanges.delete(element);
     const nextButton = document.querySelector(note)?.closest("button");
     if (nextButton) {
       toggleButton = nextButton;
       toggleButton.setAttribute("aria-pressed", String(active));
     }
-    if (!active) return;
+    if (!active) {
+      document.documentElement.classList.remove("lh-local-mode");
+      return;
+    }
     document.documentElement.classList.add("lh-local-mode");
     const mounted = sidebar();
     const hostBar = transport();
@@ -469,9 +489,27 @@
   }
 
   function schedule() {
-    if (scheduled) return;
+    if (scheduled || document.hidden) return;
     scheduled = true;
     requestAnimationFrame(update);
+  }
+
+  function updateVisibility() {
+    if (document.hidden) {
+      for (const animation of document.getAnimations?.() || []) {
+        if (animation.playState === "running" && animation.effect?.target?.closest(decorativeEffects)) {
+          animation.pause();
+          pausedDecorations.add(animation);
+        }
+      }
+    } else {
+      for (const animation of pausedDecorations) {
+        if (animation.playState === "paused" && animation.effect?.target?.isConnected) animation.play();
+      }
+      pausedDecorations.clear();
+    }
+    document.documentElement.classList.toggle("lh-visual-hidden",document.hidden);
+    schedule();
   }
 
   function perform(action) {
@@ -512,7 +550,7 @@
       return;
     }
     const bar = event.target.closest(barSelector);
-    if (!bar || event.target.closest(".lh-widget")) return;
+    if (!bar || event.target.closest(".lh-widget,.lh-quality")) return;
     const action = ids[button?.dataset.testid];
     if (action) {
       swallow(event); perform(action);
@@ -529,14 +567,13 @@
 
   function input(event) {
     if (!active || !(event.target instanceof HTMLInputElement)) return;
-    const sliderZone = event.target.type === "range" && event.target.closest(barSelector)
-      ? event.target.closest(sliderSelector) : null;
-    if (sliderZone) {
+    const zone = event.target.type === "range" ? sliderZone(event.target) : null;
+    if (zone) {
       swallow(event);
       const state = bridge.snapshot().state;
       const value = event.target.valueAsNumber;
       if (!Number.isFinite(value)) return;
-      if (sliderZone.matches(volumeSelector)) setSliderValue("volume", value);
+      if (zone.action === "volume") setSliderValue("volume", value);
       else if (canSeek(state)) setSliderValue("seek", value, state.current.id);
     } else if (event.target.matches(searchSelector)) {
       event.stopImmediatePropagation();
@@ -553,18 +590,17 @@
 
   function pointerDown(event) {
     if (!active || event.button !== 0 || !(event.target instanceof Element)) return;
-    const bar = event.target.closest(barSelector);
-    if (!bar || event.target.closest("button")) return;
-    const zone = event.target.closest(sliderSelector);
+    if (event.target.closest("button")) return;
+    const zone = sliderZone(event.target);
     if (!zone || sliderDrag) return;
     const state = bridge.snapshot().state;
-    const action = zone.matches(volumeSelector) ? "volume" : "seek";
+    const { action, element } = zone;
     if (action === "seek" && !canSeek(state)) return;
-    const rail = sliderRail(zone);
+    const rail = sliderRail(element);
     const rect = rail.getBoundingClientRect();
     if (!rect.width) return;
     swallow(event);
-    zone.querySelector(sliderInputSelector)?.focus({ preventScroll: true });
+    element.querySelector(sliderInputSelector)?.focus({ preventScroll: true });
     try { rail.setPointerCapture?.(event.pointerId); } catch { /* The document still tracks the pointer. */ }
     sliderDrag = { pointer:event.pointerId, rect, action, value:0,
       max:action === "volume" ? 100 : seekLength(state), track:action === "seek" ? state.current.id : undefined };
@@ -605,12 +641,12 @@
     if (event.key === " " && !focus) {
       swallow(event); perform("toggle"); return;
     }
-    const zone = focus?.closest(sliderSelector);
+    const zone = sliderZone(focus);
     const state = bridge.snapshot().state;
     const amount = { ArrowLeft:-5, ArrowDown:-5, ArrowRight:5, ArrowUp:5, PageUp:10, PageDown:-10 }[event.key];
-    if (!zone?.closest(barSelector) || (amount === undefined && !["Home","End"].includes(event.key))) return;
+    if (!zone || (amount === undefined && !["Home","End"].includes(event.key))) return;
     swallow(event);
-    const action = zone.matches(volumeSelector) ? "volume" : "seek";
+    const { action } = zone;
     if (action === "seek" && !canSeek(state)) return;
     const max = action === "volume" ? 100 : seekLength(state);
     const value = event.key === "Home" ? 0 : event.key === "End" ? max : sliderValue(action,state) + amount;
@@ -620,12 +656,13 @@
   function panelContent(kind) {
     const React = Spicetify.React;
     const h = React.createElement;
-    const { state, library } = React.useSyncExternalStore(bridge.subscribe, bridge.snapshot);
+    const { state, library } = React.useSyncExternalStore(bridge.subscribe, kind === "lyrics" ? bridge.snapshot : bridge.libraryView);
     const track = state?.current;
     const saved = state?.saved || {};
     const [art, setArt] = React.useState("");
     const [localLyrics, setLocalLyrics] = React.useState(null);
     const [retryLyrics, retry] = React.useReducer(value=>value+1,0);
+    const [queueLimit, setQueueLimit] = React.useState(80);
     const artwork = track?.art ? track.id+"/"+track.art : "";
     React.useEffect(() => {
       let cancelled = false;
@@ -636,33 +673,36 @@
         else { source=url; setArt(url); }
       }).catch(() => {});
       return () => { cancelled=true; if (source) URL.revokeObjectURL(source); };
-    }, [artwork]);
+    }, [artwork,kind]);
     React.useEffect(() => {
-      let cancelled = false;
+      const request = new AbortController();
       setLocalLyrics(null);
-      if (track?.id && kind === "lyrics") bridge.readLyrics(track.id).then(result => {
-        if (!cancelled) setLocalLyrics({id:track.id,...result});
+      if (track?.id && kind === "lyrics") bridge.readLyrics(track.id, request.signal).then(result => {
+        if (!request.signal.aborted) setLocalLyrics({id:track.id,...result});
       }).catch(error => {
-        if (!cancelled) setLocalLyrics({id:track.id,error:error.message});
+        if (!request.signal.aborted) setLocalLyrics({id:track.id,error:error.message});
       });
-      return () => { cancelled = true; };
+      return () => request.abort();
     }, [kind,track?.id,retryLyrics]);
+    const byID = React.useMemo(() => kind === "queue"
+      ? new Map((library.tracks || []).map(item => [item.id,item])) : null,[kind,library.tracks]);
     const button = (text, action, fields, key) => h("button",{key,type:"button",onClick:() => bridge.command(action,fields)},text);
     if (kind === "queue") {
-      const byID = new Map((library.tracks || []).map(item => [item.id,item]));
+      const queue = saved.queue || [];
       return h("div",{className:"lh-panel-content"},
         track && h("p",null,"Now playing · "+track.title),
-        !(saved.queue || []).length && h("p",null,"The local queue is empty."),
-        h("ol",{className:"lh-panel-queue"},...(saved.queue || []).map((id,index) =>
+        !queue.length && h("p",null,"The local queue is empty."),
+        h("ol",{className:"lh-panel-queue"},...queue.slice(0,queueLimit).map((id,index) =>
           h("li",{key:id+"/"+index},
             button(byID.get(id)?.title || "Unavailable track","play-queued",{id,index},"play"),
             index > 0 && button("Move up","reorder",{id,index,value:-1},"up"),
             index < saved.queue.length-1 && button("Move down","reorder",{id,index,value:1},"down"),
-            button("Remove","remove",{id,index},"remove")))));
+            button("Remove","remove",{id,index},"remove")))),
+        queue.length > queueLimit && h("button",{type:"button",onClick:()=>setQueueLimit(limit=>limit+80)},"Show more tracks"));
     }
     if (!track) return h("p",{className:"lh-panel-content"},"Choose a local track.");
-    const lyrics = track.tags?.syncedlyrics || track.tags?.lyrics || track.tags?.unsyncedlyrics ||
-      (localLyrics?.id === track.id ? localLyrics.text : "");
+    const lyrics = (localLyrics?.id === track.id && localLyrics.text) ||
+      track.tags?.syncedlyrics || track.tags?.lyrics || track.tags?.unsyncedlyrics;
     if (kind === "lyrics") {
       if (!lyrics && localLyrics?.id !== track.id) return h("p",{className:"lh-panel-content",role:"status"},"Searching for lyrics…");
       if (!lyrics && localLyrics.error !== "404 page not found") return h("div",{className:"lh-panel-content"},
@@ -692,7 +732,7 @@
     React.useEffect(()=>{ current.current?.scrollIntoView({block:"nearest"}); },[index,track]);
     return h("div",{className:"lh-panel-content"},lines.length ? lines.map((line,i) =>
       h("button",{key:i,ref:i===index ? current : undefined,"aria-current":i===index ? "true" : undefined,
-        className:"lh-lyric",onClick:()=>bridge.command("seek",{value:line.time})},line.text || "♪"))
+        className:"lh-lyric",onClick:()=>bridge.command("seek",{value:line.time,id:track})},line.text || "♪"))
       : h("p",{className:"lh-plain-lyrics"}, lyrics || "Lyrics are unavailable for this file."));
   }
 
@@ -823,7 +863,18 @@
       cover.hidden=!key;
     }
     const unsubscribe=bridge.subscribe(refresh);
-    mini={close(){ unsubscribe(); root.remove(); if(host && !host.closed) host.close(); }};
+    const reportMiniVisibility = () => bridge.publish({miniVisible:!!host && !doc.hidden});
+    mini={close(){
+      unsubscribe();
+      doc.removeEventListener("visibilitychange",reportMiniVisibility);
+      bridge.publish({miniVisible:false});
+      root.remove();
+      if(host && !host.closed) host.close();
+    }};
+    if (host) {
+      doc.addEventListener("visibilitychange",reportMiniVisibility);
+      reportMiniVisibility();
+    }
     host?.addEventListener("pagehide",closeMini,{once:true});
     refresh();
   }
@@ -894,6 +945,7 @@
     document.addEventListener("pointerup",pointerEnd,true);
     document.addEventListener("pointercancel",pointerEnd,true);
     document.addEventListener("lostpointercapture",pointerEnd,true);
+    document.addEventListener("visibilitychange",updateVisibility);
     window.addEventListener("blur",() => {
       if (!sliderDrag) return;
       sliderDrag = null;
@@ -901,8 +953,7 @@
     });
     for (const eventType of ["mousedown", "mouseup", "wheel", "dragstart"]) {
       document.addEventListener(eventType,event => {
-        if (active && event.target instanceof Element && event.target.closest(barSelector) &&
-          event.target.closest(progressSelector+","+volumeSelector)) swallow(event);
+        if (active && event.target instanceof Element && sliderZone(event.target)) swallow(event);
       }, { capture:true, passive:false });
     }
     history.listen?.(change => {
@@ -932,12 +983,22 @@
     Spicetify.Player?.addEventListener?.("onplaypause", synchronizeSpotify);
     Spicetify.Player?.addEventListener?.("songchange", synchronizeSpotify);
     bridge.subscribe(schedule);
-    new MutationObserver(schedule).observe(document.body,{ childList:true, subtree:true });
+    const hostSelectors = barSelector + ",#global-nav-bar," + librarySelector + ",.Root__right-sidebar";
+    new MutationObserver(records => {
+      if (scheduled || document.hidden) return;
+      for (const {target,addedNodes,removedNodes} of records) {
+        if (target instanceof Element && target.closest(hostSelectors) ||
+            [...addedNodes,...removedNodes].some(node => node instanceof Element &&
+              (node.matches(hostSelectors) || node.querySelector(hostSelectors)))) {
+          schedule();
+          break;
+        }
+      }
+    }).observe(document.body,{ childList:true, subtree:true });
     window.LocalHiFiShell = Object.freeze({ visit, openPanel, changeMode, LocalPanel, showMenu, showQuickAccess });
     if (localStorage.getItem(modeKey) === "local" || history.location.pathname === route) changeMode(true);
-    schedule();
+    updateVisibility();
   }
 
-  bridge.subscribe(() => { if (!active) document.documentElement.classList.remove("lh-local-mode"); });
   init();
 })();

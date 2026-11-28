@@ -23,6 +23,7 @@ type Saved struct {
 	Context   string             `json:"context"`
 	Position  float64            `json:"position"`
 	Queue     []string           `json:"queue"`
+	Priority  int                `json:"queuePriority,omitempty"`
 	Previous  []string           `json:"previous"`
 	Favorites map[string]bool    `json:"favorites"`
 	History   map[string]History `json:"history"`
@@ -62,6 +63,8 @@ type Diagnostics struct {
 
 type State struct {
 	Session        string      `json:"session"`
+	Revision       uint64      `json:"revision"`
+	Compact        bool        `json:"compact,omitempty"`
 	Saved          Saved       `json:"saved"`
 	Current        *Track      `json:"current"`
 	Duration       float64     `json:"duration"`
@@ -76,26 +79,28 @@ type State struct {
 }
 
 type Player struct {
-	mu        sync.Mutex
-	mpv       *mpv
-	lib       *Library
-	file      string
-	saved     Saved
-	lastSave  time.Time
-	lastSeen  time.Time
-	started   time.Time
-	session   string
-	active    Track
-	entry     int64
-	loading   bool
-	ended     bool
-	lastError string
-	fallback  bool
-	exclusive bool
-	device    string
-	retry     int
-	devices   []Device
-	deviceAt  time.Time
+	mu         sync.Mutex
+	mpv        *mpv
+	lib        *Library
+	file       string
+	saved      Saved
+	lastSave   time.Time
+	lastSeen   time.Time
+	background bool
+	started    time.Time
+	session    string
+	revision   uint64
+	active     Track
+	entry      int64
+	loading    bool
+	ended      bool
+	lastError  string
+	fallback   bool
+	exclusive  bool
+	device     string
+	retry      int
+	devices    []Device
+	deviceAt   time.Time
 }
 
 func newPlayer(engine *mpv, library *Library, base string) *Player {
@@ -111,10 +116,16 @@ func newPlayer(engine *mpv, library *Library, base string) *Player {
 		p.saved.History = map[string]History{}
 	}
 	p.saved.Volume = min(100, max(0, p.saved.Volume))
+	p.saved.Priority = min(len(p.saved.Queue), max(0, p.saved.Priority))
 	return p
 }
 
 func (p *Player) persist() {
+	p.revision++
+	p.writePlayback()
+}
+
+func (p *Player) writePlayback() {
 	if err := saveJSON(p.file, p.saved); err != nil {
 		log.Printf("Playback data write: %v", err)
 		return
@@ -128,7 +139,7 @@ func (p *Player) state() State {
 		p.devices, p.deviceAt = p.mpv.devices(), time.Now()
 	}
 	snapshot, _ := p.lib.snapshotFor(0)
-	state := State{Session: p.session, Saved: p.saved, Active: p.active.ID != "", Loading: p.loading, Phase: "stopped", Error: p.lastError, Devices: p.devices, LibraryVersion: snapshot.Version,
+	state := State{Session: p.session, Revision: p.revision, Saved: p.saved, Active: p.active.ID != "", Loading: p.loading, Phase: "stopped", Error: p.lastError, Devices: p.devices, LibraryVersion: snapshot.Version,
 		Diagnostics: Diagnostics{Engine: p.mpv.property("mpv-version"), ReplayGain: p.mpv.property("options/replaygain"),
 			CustomFilters: p.mpv.audioFilters(), SignalPath: "Original file to decoded PCM"}}
 	current := p.active
@@ -265,23 +276,35 @@ func (p *Player) next(automatic bool) error {
 		return p.start(p.active.ID, 0, false, false)
 	}
 	previous := p.saved.Current
+	removedUnavailable := false
 	for len(p.saved.Queue) > 0 {
 		index := 0
-		if p.saved.Shuffle {
+		if p.saved.Shuffle && p.saved.Priority == 0 {
 			index = rand.IntN(len(p.saved.Queue))
 		}
 		next := p.saved.Queue[index]
-		p.saved.Queue = slices.Delete(p.saved.Queue, index, index+1)
 		if _, ok := p.lib.track(next); !ok {
+			p.removeQueued(index)
+			removedUnavailable = true
 			continue
 		}
+		savedQueue := slices.Clone(p.saved.Queue)
+		savedPrevious, savedPriority := p.saved.Previous, p.saved.Priority
+		p.removeQueued(index)
 		if previous != "" {
 			p.saved.Previous = append(p.saved.Previous, previous)
 			if p.saved.Repeat == "all" {
 				p.saved.Queue = append(p.saved.Queue, previous)
 			}
 		}
-		return p.start(next, 0, false, false)
+		if err := p.start(next, 0, false, false); err != nil {
+			p.saved.Queue, p.saved.Previous, p.saved.Priority = savedQueue, savedPrevious, savedPriority
+			if removedUnavailable {
+				p.persist()
+			}
+			return err
+		}
+		return nil
 	}
 	if automatic {
 		if p.saved.Repeat == "all" && p.active.ID != "" {
@@ -292,7 +315,17 @@ func (p *Player) next(automatic bool) error {
 		p.persist()
 		return nil
 	}
+	if removedUnavailable {
+		p.persist()
+	}
 	return errors.New("queue is empty")
+}
+
+func (p *Player) removeQueued(index int) {
+	if index < p.saved.Priority {
+		p.saved.Priority--
+	}
+	p.saved.Queue = slices.Delete(p.saved.Queue, index, index+1)
 }
 
 func (p *Player) fallbackOrFail() {
@@ -314,7 +347,12 @@ func (p *Player) tick() {
 	if p.active.ID == "" {
 		return
 	}
-	if time.Since(p.lastSeen) > 15*time.Second {
+	lease := 15 * time.Second
+	if p.background {
+		// A minimized CEF renderer can batch background timers to about once a minute.
+		lease = 90 * time.Second
+	}
+	if time.Since(p.lastSeen) > lease {
 		_ = p.stop()
 		return
 	}
@@ -355,18 +393,12 @@ func (p *Player) tick() {
 	}
 	p.saved.Position = p.mpv.number("time-pos")
 	if time.Since(p.lastSave) > 12*time.Second {
-		p.persist()
+		p.writePlayback()
 	}
 }
 
 func (p *Player) isPlaying() bool {
 	return p.mpv.property("pause") == "no" && p.mpv.property("idle-active") == "no"
-}
-
-func (p *Player) apply(op operation) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.applyLocked(op)
 }
 
 func (p *Player) applyLocked(op operation) error {
@@ -384,10 +416,10 @@ func (p *Player) applyLocked(op operation) error {
 				return errors.New("a queue track no longer exists")
 			}
 		}
-		queue, previous, context := p.saved.Queue, p.saved.Previous, p.saved.Context
-		p.saved.Queue, p.saved.Previous, p.saved.Context = op.Queue, nil, op.Context
+		queue, previous, context, priority := p.saved.Queue, p.saved.Previous, p.saved.Context, p.saved.Priority
+		p.saved.Queue, p.saved.Previous, p.saved.Context, p.saved.Priority = op.Queue, nil, op.Context, 0
 		if err := p.start(op.ID, 0, false, false); err != nil {
-			p.saved.Queue, p.saved.Previous, p.saved.Context = queue, previous, context
+			p.saved.Queue, p.saved.Previous, p.saved.Context, p.saved.Priority = queue, previous, context, priority
 			return err
 		}
 		return nil
@@ -437,9 +469,15 @@ func (p *Player) applyLocked(op operation) error {
 		}
 		index := len(p.saved.Previous) - 1
 		id := p.saved.Previous[index]
+		queue, previous, priority := p.saved.Queue, p.saved.Previous, p.saved.Priority
 		p.saved.Previous = p.saved.Previous[:index]
 		p.saved.Queue = append([]string{p.saved.Current}, p.saved.Queue...)
-		return p.start(id, 0, false, false)
+		p.saved.Priority++
+		if err := p.start(id, 0, false, false); err != nil {
+			p.saved.Queue, p.saved.Previous, p.saved.Priority = queue, previous, priority
+			return err
+		}
+		return nil
 	case "queue":
 		if len(p.saved.Queue) >= 25000 {
 			return errors.New("queue is full")
@@ -449,6 +487,7 @@ func (p *Player) applyLocked(op operation) error {
 		}
 		if op.Flag {
 			p.saved.Queue = append([]string{op.ID}, p.saved.Queue...)
+			p.saved.Priority++
 		} else {
 			p.saved.Queue = append(p.saved.Queue, op.ID)
 		}
@@ -458,7 +497,7 @@ func (p *Player) applyLocked(op operation) error {
 		}
 		switch op.Action {
 		case "remove":
-			p.saved.Queue = slices.Delete(p.saved.Queue, op.Index, op.Index+1)
+			p.removeQueued(op.Index)
 		case "reorder":
 			if op.Value != -1 && op.Value != 1 {
 				return errors.New("invalid queue movement")
@@ -469,11 +508,16 @@ func (p *Player) applyLocked(op operation) error {
 			}
 			p.saved.Queue[dest], p.saved.Queue[op.Index] = p.saved.Queue[op.Index], p.saved.Queue[dest]
 		case "play-queued":
-			p.saved.Queue = slices.Delete(p.saved.Queue, op.Index, op.Index+1)
-			return p.start(op.ID, 0, false, false)
+			queue, priority := slices.Clone(p.saved.Queue), p.saved.Priority
+			p.removeQueued(op.Index)
+			if err := p.start(op.ID, 0, false, false); err != nil {
+				p.saved.Queue, p.saved.Priority = queue, priority
+				return err
+			}
+			return nil
 		}
 	case "clear":
-		p.saved.Queue = nil
+		p.saved.Queue, p.saved.Priority = nil, 0
 	case "repeat":
 		if !slices.Contains([]string{"off", "one", "all"}, op.Text) {
 			return errors.New("invalid repeat mode")

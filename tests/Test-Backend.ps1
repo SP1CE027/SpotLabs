@@ -163,6 +163,14 @@ try {
     Require ([Math]::Abs($state.saved.position-6) -lt .3) 'seek response immediately reports the target'
     $state = Request 'command' @{action='volume';value=32}
     Require ($state.saved.volume -eq 32) 'volume command readback'
+    Require ([Math]::Abs($state.saved.position-6) -lt .3) 'volume does not move the paused playback position'
+    $state = Request 'command' @{action='mute';flag=$true}
+    Require ($state.saved.muted -and $state.saved.volume -eq 32) 'mute preserves volume'
+    $null = Request 'command' @{action='mute';flag=$false}
+    $state = Request 'command' @{action='seek';id=$track.id;value=6}
+    Require ($state.saved.volume -eq 32) 'seek does not change volume'
+    $compact = Request "state?session=$($state.session)&revision=$($state.revision)&library=$($state.libraryVersion)&window=hidden"
+    Require ($compact.compact -and !$compact.current -and !$compact.saved.queue -and $compact.saved.volume -eq 32) 'compact state preserves live controls'
     $null = Request 'command' @{action='volume';value=100}
     $null = Wait-Until { $s=Request 'state'; if ([Math]::Abs($s.saved.position-6) -lt .3) {$s} } 'seek to six seconds'
     $null = Request 'command' @{action='toggle'}
@@ -177,8 +185,15 @@ try {
         if ($s.playing -and $s.current.id -eq $snap.tracks[1].id -and $s.saved.position -gt .15 -and $s.saved.position -lt 2) {$s}
     } 'repeat-one restart'
     $null = Request 'command' @{action='repeat';text='off'}
+    $null = Request 'command' @{action='play';id=$track.id;queue=@($snap.tracks[1..4].id)}
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and !$s.loading) {$s} } 'play for shuffle queue'
     $null = Request 'command' @{action='shuffle';flag=$true}
+    $priorityTrack=$snap.tracks[5]
+    $null = Request 'command' @{action='queue';id=$priorityTrack.id;flag=$true}
     Require ((Request 'state').saved.shuffle) 'shuffle state'
+    $next = Request 'command' @{action='next'}
+    Require ($next.current.id -eq $priorityTrack.id) 'Play next takes priority over shuffle'
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and !$s.loading) {$s} } 'priority track playing'
     $null = Request 'command' @{action='shuffle';flag=$false}
     $results.Add([pscustomobject]@{Check='Transport and queue';Result='Pause, seek, resume, next, favorite, repeat-one and shuffle state verified'})
     $null = Request 'command' @{action='output';text='auto';flag=$true}
