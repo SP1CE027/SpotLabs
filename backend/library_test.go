@@ -59,7 +59,7 @@ func TestLibraryRevision(t *testing.T) {
 	}
 }
 
-func TestWindowsFileIdentitySurvivesRename(t *testing.T) {
+func TestFileIdentitySurvivesRename(t *testing.T) {
 	root := t.TempDir()
 	original := filepath.Join(root, "first.flac")
 	if err := os.WriteFile(original, []byte("fixture"), 0600); err != nil {

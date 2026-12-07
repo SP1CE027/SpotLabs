@@ -26,11 +26,33 @@ function Confirm-SpotifySignature($File) {
     }
 }
 
+function Get-SpotifyCompatibility($File, $Compatibility) {
+    $approved = @($Compatibility.verifiedSpotLabs | Where-Object { $_ }) |
+        Sort-Object -Property { [version]$_ } -Descending | Select-Object -First 1
+    if (!$File) {
+        return [pscustomobject]@{
+            State = 'missing'; Supported = $false; Installed = $null; Approved = $approved
+            Message = 'A Win32 Spotify Desktop installation was not detected.'
+        }
+    }
+    $reported = [string]$File.VersionInfo.ProductVersion
+    [version]$installed = $null
+    $supported = $reported -in $Compatibility.supportedSpotify
+    $state = if ($supported) { 'supported' }
+        elseif (!$approved -or ![version]::TryParse($reported, [ref]$installed)) { 'unknown' }
+        elseif ($installed -gt [version]$approved) { 'newer' }
+        else { 'older' }
+    $message = if ($supported) { "Spotify Desktop $reported is supported." }
+        else { "Spotify $reported requires a compatible SpotLabs release. Approved build: $approved. Supported builds: $($Compatibility.supportedSpotify -join ', ')." }
+    return [pscustomobject]@{
+        State = $state; Supported = $supported; Installed = $reported; Approved = $approved
+        Message = $message
+    }
+}
+
 function Test-SpotifyDesktop($File, $Compatibility) {
     Confirm-SpotifySignature $File
-    $version = $File.VersionInfo.ProductVersion
-    if ($version -notin $Compatibility.supportedSpotify) {
-        throw "Spotify $version requires a compatible SpotLabs update. Supported builds: $($Compatibility.supportedSpotify -join ', ')."
-    }
-    return $version
+    $support = Get-SpotifyCompatibility $File $Compatibility
+    if (!$support.Supported) { throw $support.Message }
+    return $support.Installed
 }

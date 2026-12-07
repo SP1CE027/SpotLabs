@@ -15,6 +15,7 @@ $manage = Join-Path $source 'Manage.ps1'
 . (Join-Path $PSScriptRoot 'Host.ps1')
 . (Join-Path $PSScriptRoot 'Dependencies.ps1')
 . (Join-Path $PSScriptRoot 'Runtime.ps1')
+. (Join-Path $PSScriptRoot 'Downloader.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $source 'compatibility.json') -Raw | ConvertFrom-Json
 $spotify = Find-SpotifyDesktop
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -25,7 +26,7 @@ function Set-Result([string]$Message) {
 
 if ($Action -eq 'Check') {
     try {
-        if (![Environment]::Is64BitProcess) { throw 'SpotLabs v1 requires a 64-bit Windows PowerShell process.' }
+        if (![Environment]::Is64BitProcess) { throw 'SpotLabs requires a 64-bit Windows PowerShell process.' }
         $version = Test-SpotifyDesktop $spotify $compatibility
         if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA))).AvailableFreeSpace -lt 1GB) {
             throw 'Allow at least 1 GB of free space for the runtime and recovery resources.'
@@ -86,7 +87,7 @@ try {
     $null = Start-Transcript -LiteralPath $logPath -Append
     $transcript = $true
     $version = Test-SpotifyDesktop $spotify $compatibility
-    Write-Host "SpotLabs v1 on Windows $([Environment]::OSVersion.Version), Spotify $version, backend protocol $($compatibility.backendProtocol)."
+    Write-Host "SpotLabs $($compatibility.release) on Windows $([Environment]::OSVersion.Version), Spotify $version, backend protocol $($compatibility.backendProtocol)."
     $bundle = Join-Path $Cache 'bundle'
     $spRuntime = Join-Path $Cache 'spicetify-runtime'
     $locked = Get-Content -LiteralPath (Join-Path $source 'dependencies.json') -Raw | ConvertFrom-Json
@@ -114,6 +115,8 @@ try {
         native = (Join-Path $runtime 'bin')
         cli = (Join-Path $runtime 'spicetify')
         settings = (Join-Path $runtime 'config.json')
+        downloaderCode = (Join-Path $runtime 'downloader-app')
+        libraryRoots = (Join-Path $runtime 'library-roots.json')
     }
     $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backend).Count -gt 0
     $spotifyProcesses = @(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName)
@@ -144,12 +147,28 @@ try {
             }
         }
     }
+    $downloaderData = Join-Path $runtime 'download-manager'
+    $downloaderSaves = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'SpotLabs Downloads'
+    if (Test-Path -LiteralPath $paths.settings) {
+        $old = Get-Content -LiteralPath $paths.settings -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($old.Downloader.Saves -and [IO.Path]::IsPathRooted($old.Downloader.Saves)) { $downloaderSaves = $old.Downloader.Saves }
+    }
+    Initialize-SpotLabsDownloader $Cache $downloaderData $bundle
+    $null = New-Item -ItemType Directory -Path $downloaderSaves -Force
+    $downloader = @{
+        Python = (Join-Path $downloaderData 'bin/python/python.exe')
+        Worker = (Join-Path $paths.downloaderCode 'scripts/worker.py')
+        Data = $downloaderData
+        Saves = $downloaderSaves
+    }
     $started = $true
+    $null = New-Item -ItemType Directory -Path $paths.downloaderCode -Force
+    Copy-Item -LiteralPath (Join-Path $source 'downloader/scripts') -Destination $paths.downloaderCode -Recurse -Force
     if ($spotifyProcesses) { $spotifyProcesses | Stop-Process -ErrorAction Stop; $spotifyProcesses | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue }
     Write-Host 'Installing SpotLabs and validating the backend and client integration.'
-    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged
+    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged -Downloader $downloader
     if ($previous) { [IO.File]::WriteAllText($appearanceState, ($previous | ConvertTo-Json), $utf8) }
-    Set-Result "SpotLabs v1 verified on Spotify $version."
+    Set-Result "SpotLabs $($compatibility.release) installed on Spotify $version. Backend and route checks passed."
 } catch {
     $reason = $_.Exception.Message
     if ($started) {

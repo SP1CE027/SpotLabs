@@ -2,6 +2,8 @@
 
 # SpotLabs v1
 
+The v1.1 development branch adds a downloader bridge, multiple library folders, listening statistics, smart playlists, and basic metadata editing. See [v1.1 development status](docs/DEVELOPMENT-v1.1.md) for current compatibility and build evidence. The download link below is for the existing v1 prerelease.
+
 SpotLabs adds a native local music library to Spotify Desktop for Windows. Use the note in Spotify's top bar to switch between your library and Spotify's catalogue. Local playback uses libmpv and WASAPI.
 
 [Download the repaired installer (prerelease)](https://github.com/SP1CE027/SpotLabs/releases/tag/v1-build-61d4a66) · [Compatibility](compatibility.json) · [Build guide](docs/BUILD.md) · [Release notes](docs/RELEASE-v1.md)

@@ -10,18 +10,16 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/fsnotify/fsnotify"
-	"golang.org/x/sys/windows"
 )
 
 const audioFormats = "aac,aiff,alac,ape,asf,dsf,flac,mp3,mov,mp4,m4a,3gp,3g2,mj2,ogg,tta,w64,wav,wv"
@@ -59,6 +57,7 @@ type Playlist struct {
 	Count           int
 	Duration        float64
 	cover, fallback string
+	directory       string
 }
 
 type cachedTrack struct {
@@ -81,7 +80,13 @@ type librarySnapshot struct {
 }
 
 type Library struct {
+	editMu            sync.Mutex
+	aliasMu           sync.RWMutex
+	aliases           map[string]string
 	root, tools, data string
+	rootsMu           sync.RWMutex
+	extraRoots        []string
+	rescan            chan struct{}
 	mu                sync.RWMutex
 	index             map[string]Track
 	snapshot          librarySnapshot
@@ -90,7 +95,10 @@ type Library struct {
 }
 
 func newLibrary(root, tools, data string) *Library {
-	lib := &Library{root: root, tools: tools, data: data, index: make(map[string]Track), cache: make(map[string]Track)}
+	lib := &Library{root: root, tools: tools, data: data, index: make(map[string]Track), cache: make(map[string]Track), rescan: make(chan struct{}, 1)}
+	_ = readJSON(filepath.Join(data, "library-roots.json"), &lib.extraRoots)
+	lib.extraRoots = normalizeMusicRoots(root, lib.extraRoots)
+	_ = readJSON(filepath.Join(data, "track-identities.json"), &lib.aliases)
 	var saved libraryCache
 	if readJSON(filepath.Join(data, "library.json"), &saved) == nil && saved.Version == 3 && saved.Root == root {
 		for _, entry := range saved.Tracks {
@@ -103,27 +111,7 @@ func newLibrary(root, tools, data string) *Library {
 }
 
 func trackID(path string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(path))))[:32]
-}
-
-func fileID(root, path string) string {
-	file, err := os.Open(path)
-	if err == nil {
-		defer file.Close()
-		var info windows.ByHandleFileInformation
-		if windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &info) == nil &&
-			info.NumberOfLinks == 1 && (info.FileIndexHigh != 0 || info.FileIndexLow != 0) {
-			return trackID(fmt.Sprintf("%s|%08x/%08x%08x", root, info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow))
-		}
-	}
-	// Hard links remain separate library entries. Filesystems that cannot
-	// report a stable identity also use the path.
-	return trackID(path)
-}
-
-func reparse(info fs.FileInfo) bool {
-	attr, ok := info.Sys().(*syscall.Win32FileAttributeData)
-	return info.Mode()&os.ModeSymlink != 0 || ok && attr.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(pathKey(path))))[:32]
 }
 
 func checkedPath(root, path string) (fs.FileInfo, error) {
@@ -139,7 +127,7 @@ func checkedPath(root, path string) (fs.FileInfo, error) {
 		if reparse(info) {
 			return nil, errors.New("library links and junctions are excluded")
 		}
-		if strings.EqualFold(current, root) {
+		if pathKey(current) == pathKey(root) {
 			return os.Lstat(path)
 		}
 	}
@@ -170,7 +158,7 @@ func (lib *Library) lyrics(id string) string {
 	}
 	name := strings.TrimSuffix(track.path, filepath.Ext(track.path)) + ".lrc"
 	const limit = 256 << 10
-	info, err := checkedPath(lib.root, name)
+	info, err := lib.checkedMusicPath(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return plain
 	}
@@ -204,7 +192,7 @@ func (lib *Library) watch(ctx context.Context) {
 		defer watcher.Close()
 		changes, failures = watcher.Events, watcher.Errors
 	} else {
-		log.Printf("Windows watcher unavailable: %v", err)
+		log.Printf("Library watcher unavailable: %v", err)
 	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -225,8 +213,10 @@ func (lib *Library) watch(ctx context.Context) {
 				failures = nil
 				continue
 			}
-			log.Printf("Windows watcher reconciliation: %v", err)
+			log.Printf("Library watcher reconciliation: %v", err)
 			timer.Reset(450 * time.Millisecond)
+		case <-lib.rescan:
+			timer.Reset(0)
 		case <-reconcile.C:
 			timer.Reset(0)
 		case <-timer.C:
@@ -238,6 +228,7 @@ func (lib *Library) watch(ctx context.Context) {
 }
 
 func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
+	roots := lib.musicRoots()
 	start := time.Now()
 	playlists := map[string]*Playlist{"all": {ID: "all", Name: "All Songs"}, "unfiled": {ID: "unfiled", Name: "Unfiled Music"}}
 	tracks := []Track{}
@@ -252,12 +243,21 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 			watched[path] = true
 		}
 	}
-	rootInfo, rootErr := checkedPath(lib.root, lib.root)
-	if rootErr != nil || !rootInfo.IsDir() {
-		warning = "The music folder is unavailable. Waiting for it to return."
-		retry = true
-	} else {
-		err := filepath.WalkDir(lib.root, func(path string, entry fs.DirEntry, err error) error {
+	unavailable := 0
+	partial := false
+	for _, root := range roots {
+		rootInfo, rootErr := checkedPath(root, root)
+		if rootErr != nil || !rootInfo.IsDir() {
+			unavailable++
+			retry = true
+			for path, track := range lib.cache {
+				if pathWithin(root, path) {
+					cache[path] = track
+				}
+			}
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -276,9 +276,14 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 				}
 				return nil
 			}
-			relative, _ := filepath.Rel(lib.root, path)
+			relative, _ := filepath.Rel(root, path)
 			parts := strings.Split(relative, string(os.PathSeparator))
 			if entry.IsDir() {
+				if relative != "." && (entry.Name() == ".spotlabs-metadata" || entry.Name() == ".spotlabs-download-stage" || slices.ContainsFunc(roots, func(candidate string) bool {
+					return pathKey(candidate) != pathKey(root) && pathKey(candidate) == pathKey(path)
+				})) {
+					return fs.SkipDir
+				}
 				dirs[path] = true
 				if watcher != nil && !watched[path] {
 					if err := watcher.Add(path); err != nil {
@@ -286,8 +291,8 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 					}
 				}
 				if relative != "." && len(parts) == 1 {
-					id := "folder-" + trackID(parts[0])
-					playlists[id] = &Playlist{ID: id, Name: parts[0]}
+					id := lib.folderID(root, parts[0])
+					playlists[id] = &Playlist{ID: id, Name: parts[0], directory: path}
 				}
 				return nil
 			}
@@ -296,7 +301,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 			}
 			folder := "unfiled"
 			if len(parts) > 1 {
-				folder = "folder-" + trackID(parts[0])
+				folder = lib.folderID(root, parts[0])
 			}
 			stamp := info.ModTime().UnixNano()
 			track, cached := lib.cache[path]
@@ -305,7 +310,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 					retry = true
 					return nil
 				}
-				track, err = lib.probe(ctx, path, info)
+				track, err = lib.probe(ctx, root, path, info)
 				if err != nil {
 					failedFiles++
 					return nil
@@ -317,7 +322,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 				}
 			}
 			track.Folder = folder
-			track.cover, track.Art = lib.artKey(track, filepath.Dir(path), filepath.Join(lib.root, parts[0]))
+			track.cover, track.Art = lib.artKey(track, filepath.Dir(path), filepath.Join(root, parts[0]))
 			cache[path] = track
 			tracks = append(tracks, track)
 			return nil
@@ -326,12 +331,20 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 			return false
 		}
 		if err != nil {
-			warning = "Some music folders could not be read."
+			partial = true
 			retry = true
-		} else if failedFiles > 0 {
-			warning = fmt.Sprintf("%d audio file(s) could not be read.", failedFiles)
 		}
 	}
+	if unavailable > 0 {
+		warning = fmt.Sprintf("%d music folder(s) are unavailable. Waiting for them to return.", unavailable)
+	}
+	if partial {
+		warning += " Some music folders could not be read."
+	}
+	if failedFiles > 0 {
+		warning += fmt.Sprintf(" %d audio file(s) could not be read.", failedFiles)
+	}
+	warning = strings.TrimSpace(warning)
 	for path := range watched {
 		if !dirs[path] {
 			_ = watcher.Remove(path)
@@ -357,7 +370,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 	var folders []Playlist
 	for id, playlist := range playlists {
 		if strings.HasPrefix(id, "folder-") {
-			playlist.cover, playlist.fallback = playlistCover(filepath.Join(lib.root, playlist.Name)), playlist.Art
+			playlist.cover, playlist.fallback = playlistCover(playlist.directory), playlist.Art
 			if playlist.cover != "" {
 				if info, err := os.Stat(playlist.cover); err == nil {
 					playlist.Art = id + "/" + trackID(fmt.Sprintf("%s|%d|%d", playlist.cover, info.ModTime().UnixNano(), info.Size()))
@@ -371,7 +384,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 	// Source metadata and artwork fingerprints are serialized without exposing paths.
 	revision := librarySnapshot{Playlists: list, Tracks: tracks, Error: warning}
 	changed := lib.publish(revision, index)
-	if rootErr == nil && changed {
+	if changed {
 		lib.cache = cache
 		saved := libraryCache{Version: 3, Root: lib.root}
 		for path, track := range cache {
@@ -397,9 +410,7 @@ func (lib *Library) publish(revision librarySnapshot, index map[string]Track) bo
 	defer lib.mu.Unlock()
 	previous := lib.snapshot
 	revision.Version = previous.Version
-	a, _ := json.Marshal(previous)
-	b, _ := json.Marshal(revision)
-	if string(a) == string(b) {
+	if reflect.DeepEqual(previous, revision) {
 		lib.index = index
 		lib.snapshot.Playlists = revision.Playlists
 		return false
@@ -433,16 +444,10 @@ type probeResult struct {
 	}
 }
 
-func privateCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	return cmd
-}
-
-func (lib *Library) probe(ctx context.Context, path string, info fs.FileInfo) (Track, error) {
+func (lib *Library) probe(ctx context.Context, root, path string, info fs.FileInfo) (Track, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	output, err := privateCommand(ctx, filepath.Join(lib.tools, "ffprobe.exe"), "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", audioFormats,
+	output, err := privateCommand(ctx, mediaTool(lib.tools, "ffprobe"), "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", audioFormats,
 		"-show_entries", "format=format_name,duration,bit_rate:format_tags:stream=index,codec_name,codec_type,sample_rate,bits_per_raw_sample,bits_per_sample,channels,duration,bit_rate:stream_disposition=attached_pic:stream_tags",
 		"-of", "json", "-i", path).Output()
 	if err != nil {
@@ -452,7 +457,7 @@ func (lib *Library) probe(ctx context.Context, path string, info fs.FileInfo) (T
 	if err := json.Unmarshal(output, &result); err != nil {
 		return Track{}, err
 	}
-	track := Track{ID: fileID(lib.root, path), Filename: filepath.Base(path), Size: info.Size(), Modified: info.ModTime().UnixNano(), path: path, Tags: map[string]string{}}
+	track := Track{ID: lib.mediaID(root, path), Filename: filepath.Base(path), Size: info.Size(), Modified: info.ModTime().UnixNano(), path: path, Tags: map[string]string{}}
 	for _, format := range strings.Split(result.Format.Name, ",") {
 		if slices.Contains(strings.Split(audioFormats, ","), format) {
 			track.demux = format
@@ -556,11 +561,11 @@ func (lib *Library) artwork(ctx context.Context, id, key string) (string, error)
 		inputs = append(inputs, [3]string{track.cover, "0:v:0", "image2,jpeg_pipe,png_pipe,webp_pipe"})
 	}
 	for _, input := range inputs {
-		if _, err := checkedPath(lib.root, input[0]); err != nil {
+		if _, err := lib.checkedMusicPath(input[0]); err != nil {
 			continue
 		}
 		tmp := target + ".tmp"
-		err := privateCommand(ctx, filepath.Join(lib.tools, "ffmpeg.exe"), "-nostdin", "-v", "error", "-y",
+		err := privateCommand(ctx, mediaTool(lib.tools, "ffmpeg"), "-nostdin", "-v", "error", "-y",
 			"-max_alloc", "67108864", "-protocol_whitelist", "file", "-format_whitelist", input[2], "-i", input[0], "-map", input[1],
 			"-frames:v", "1", "-vf", "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease", "-c:v", "mjpeg", "-f", "image2", "-update", "1", tmp).Run()
 		if err == nil {

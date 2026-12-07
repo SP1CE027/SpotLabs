@@ -1,6 +1,7 @@
 package main
 
 import (
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -8,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -47,18 +47,19 @@ type operation struct {
 }
 
 type Diagnostics struct {
-	Engine        string `json:"engine"`
-	Output        string `json:"output"`
-	OutputRate    int    `json:"outputRate"`
-	OutputFormat  string `json:"outputFormat"`
-	OutputLayout  string `json:"outputLayout"`
-	InputRate     int    `json:"inputRate"`
-	InputFormat   string `json:"inputFormat"`
-	Mode          string `json:"mode"`
-	Device        string `json:"device"`
-	ReplayGain    string `json:"replayGain"`
-	CustomFilters string `json:"customFilters"`
-	SignalPath    string `json:"signalPath"`
+	ExclusiveAvailable bool   `json:"exclusiveAvailable"`
+	Engine             string `json:"engine"`
+	Output             string `json:"output"`
+	OutputRate         int    `json:"outputRate"`
+	OutputFormat       string `json:"outputFormat"`
+	OutputLayout       string `json:"outputLayout"`
+	InputRate          int    `json:"inputRate"`
+	InputFormat        string `json:"inputFormat"`
+	Mode               string `json:"mode"`
+	Device             string `json:"device"`
+	ReplayGain         string `json:"replayGain"`
+	CustomFilters      string `json:"customFilters"`
+	SignalPath         string `json:"signalPath"`
 }
 
 type State struct {
@@ -79,6 +80,7 @@ type State struct {
 }
 
 type Player struct {
+	listening  listeningLog
 	mu         sync.Mutex
 	mpv        *mpv
 	lib        *Library
@@ -105,7 +107,7 @@ type Player struct {
 }
 
 func newPlayer(engine *mpv, library *Library, base string) *Player {
-	p := &Player{mpv: engine, lib: library, file: filepath.Join(base, "playback.json"), session: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	p := &Player{mpv: engine, lib: library, file: filepath.Join(base, "playback.json"), session: crand.Text()}
 	p.saved = Saved{Volume: 100, Repeat: "off", Device: "auto"}
 	if err := readJSON(p.file, &p.saved); err != nil {
 		p.saved = Saved{Volume: 100, Repeat: "off", Device: "auto"}
@@ -118,6 +120,7 @@ func newPlayer(engine *mpv, library *Library, base string) *Player {
 	}
 	p.saved.Volume = min(100, max(0, p.saved.Volume))
 	p.saved.Priority = min(len(p.saved.Queue), max(0, p.saved.Priority))
+	p.listening.load(filepath.Join(base, "listening.json"))
 	return p
 }
 
@@ -132,6 +135,7 @@ func (p *Player) writePlayback() {
 		return
 	}
 	p.lastSave = time.Now()
+	p.listening.flush()
 }
 
 func (p *Player) state() State {
@@ -141,7 +145,7 @@ func (p *Player) state() State {
 	}
 	snapshot, _ := p.lib.snapshotFor(0)
 	state := State{Session: p.session, Revision: p.revision, Saved: p.saved, Active: p.active.ID != "", Loading: p.loading, Phase: "stopped", Error: p.lastError, Devices: p.devices, LibraryVersion: snapshot.Version,
-		Diagnostics: Diagnostics{Engine: p.mpv.property("mpv-version"), ReplayGain: p.mpv.property("options/replaygain"),
+		Diagnostics: Diagnostics{ExclusiveAvailable: platformExclusive, Engine: p.mpv.property("mpv-version"), ReplayGain: p.mpv.property("options/replaygain"),
 			CustomFilters: p.mpv.audioFilters(), SignalPath: "Original file to decoded PCM"}}
 	current := p.active
 	if current.ID == "" {
@@ -163,8 +167,8 @@ func (p *Player) state() State {
 		d.OutputLayout = p.mpv.property("audio-out-params/channels")
 		d.InputRate = int(p.mpv.number("audio-params/samplerate"))
 		d.InputFormat = p.mpv.property("audio-params/format")
-		if d.Output == "wasapi" && d.OutputRate > 0 {
-			d.Mode, d.Device = "Shared", p.device
+		if supportsAudioOutput(d.Output) && d.OutputRate > 0 {
+			d.Mode, d.Device = defaultOutputMode, p.device
 			for _, candidate := range p.devices {
 				if candidate.ID == p.device {
 					d.Device = candidate.Name
@@ -198,11 +202,11 @@ func (p *Player) start(id string, position float64, paused, recoverOutput bool) 
 	if !ok {
 		return errors.New("track is no longer in the library")
 	}
-	info, err := checkedPath(p.lib.root, track.path)
+	info, err := p.lib.checkedMusicPath(track.path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != track.Size || info.ModTime().UnixNano() != track.Modified {
 		return errors.New("track changed on disk; wait for the library to update")
 	}
-	p.device, p.exclusive = p.saved.Device, p.saved.Exclusive
+	p.device, p.exclusive = p.saved.Device, platformExclusive && p.saved.Exclusive
 	if !recoverOutput {
 		p.retry = 0
 		p.fallback = false
@@ -211,14 +215,16 @@ func (p *Player) start(id string, position float64, paused, recoverOutput bool) 
 	if recoverOutput || p.device == "" {
 		p.device, p.exclusive = "auto", false
 		p.fallback = true
-		p.lastError = "The requested output was unavailable. Using Windows default in Shared mode."
+		p.lastError = "The requested output was unavailable. Using the system default."
 	}
 	if p.mpv.property("audio-device") != p.device || (p.mpv.property("audio-exclusive") == "yes") != p.exclusive {
 		if err := p.mpv.command("stop"); err != nil {
 			return err
 		}
-		if err := p.mpv.command("set", "audio-exclusive", yesNo(p.exclusive)); err != nil {
-			return err
+		if platformExclusive {
+			if err := p.mpv.command("set", "audio-exclusive", yesNo(p.exclusive)); err != nil {
+				return err
+			}
 		}
 		if err := p.mpv.command("set", "audio-device", p.device); err != nil {
 			return err
@@ -239,6 +245,7 @@ func (p *Player) start(id string, position float64, paused, recoverOutput bool) 
 	}
 	p.entry = int64(p.mpv.number("playlist/0/id"))
 	p.fileLoaded = false
+	p.listening.begin(track, position, recoverOutput || (p.active.ID == id && position > 0))
 	p.saved.Current, p.saved.Position = id, position
 	p.ended = false
 	p.active, p.loading, p.started = track, true, time.Now()
@@ -269,6 +276,7 @@ func (p *Player) stop() error {
 	}
 	p.saved.Position = position
 	p.active, p.loading = Track{}, false
+	p.listening.resetSample()
 	p.persist()
 	return nil
 }
@@ -373,7 +381,7 @@ func (p *Player) tick() {
 			return
 		}
 	}
-	ready := p.mpv.property("current-ao") == "wasapi" && p.mpv.number("audio-out-params/samplerate") > 0
+	ready := supportsAudioOutput(p.mpv.property("current-ao")) && p.mpv.number("audio-out-params/samplerate") > 0
 	if p.loading {
 		if loadedEntry != 0 && (loadedEntry == p.entry || p.mpv.property("path") == p.active.path) {
 			p.fileLoaded = true
@@ -386,18 +394,18 @@ func (p *Player) tick() {
 			return
 		}
 		p.loading = false
-		if p.retry == 0 {
-			history := p.saved.History[p.active.ID]
-			history.Last, history.Count = time.Now().Unix(), history.Count+1
-			p.saved.History[p.active.ID] = history
-			p.persist()
-		}
 	}
 	if !ready && (p.mpv.property("idle-active") == "yes" || !p.loading) {
 		p.fallbackOrFail()
 		return
 	}
 	p.saved.Position = p.mpv.number("time-pos")
+	if p.listening.observe(time.Now(), p.saved.Position, p.isPlaying()) {
+		history := p.saved.History[p.active.ID]
+		history.Last, history.Count = time.Now().Unix(), history.Count+1
+		p.saved.History[p.active.ID] = history
+		p.persist()
+	}
 	if time.Since(p.lastSave) > 12*time.Second {
 		p.writePlayback()
 	}
@@ -450,7 +458,7 @@ func (p *Player) applyLocked(op operation) error {
 		}
 		for deadline := time.Now().Add(1200 * time.Millisecond); p.mpv.property("current-ao") != ""; {
 			if time.Now().After(deadline) {
-				return errors.New("WASAPI output is still closing")
+				return errors.New("audio output is still closing")
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -463,6 +471,7 @@ func (p *Player) applyLocked(op operation) error {
 			return err
 		}
 		p.saved.Position = op.Value
+		p.listening.resetSample()
 		return nil
 	case "next":
 		return p.next(false)
@@ -554,7 +563,10 @@ func (p *Player) applyLocked(op operation) error {
 			delete(p.saved.Favorites, op.ID)
 		}
 	case "output":
-		if op.Text == "auto" || slices.ContainsFunc(p.mpv.devices(), func(d Device) bool { return d.ID == op.Text && strings.HasPrefix(d.ID, "wasapi/") }) {
+		if op.Flag && !platformExclusive {
+			return errors.New("exclusive output is unavailable on this platform")
+		}
+		if op.Text == "auto" || slices.ContainsFunc(p.mpv.devices(), func(d Device) bool { return d.ID == op.Text }) {
 			p.saved.Device, p.saved.Exclusive = op.Text, op.Flag
 			if p.active.ID != "" {
 				return p.start(p.active.ID, p.saved.Position, p.mpv.property("pause") == "yes", false)

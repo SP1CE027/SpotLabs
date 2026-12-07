@@ -22,7 +22,51 @@ jobs:
       - name: Check packaged audio startup on Windows
         shell: powershell
         run: ./tests/Test-Startup.ps1 -Bundle "$env:LOCALAPPDATA/SpotLabs/build-cache/bundle"
+      - name: Verify downloader bridge and library fixtures
+        shell: pwsh
+        run: |
+          . ./packaging/Dependencies.ps1
+          . ./packaging/Downloader.ps1
+          $node = Join-Path $env:RUNNER_TEMP 'spotlabs-downloader'
+          $payload = "$env:LOCALAPPDATA/SpotLabs/build-cache/bundle"
+          Initialize-SpotLabsDownloader $node "$node/runtime" $payload
+          python -B tests/test_downloader_bridge.py $payload "$node/runtime/bin/python/python.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: spotlabs-windows-x64
           path: dist/*
+  linux-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify and install pinned Go
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/go1.27.4.linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$archive" https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+          printf '%s  %s\n' 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Verify backend and installers
+        shell: bash
+        run: |
+          sh -n packaging/linux/install-backend.sh
+          sh -n packaging/linux/run-backend.sh
+          cd backend
+          go mod verify
+          go test ./...
+      - name: Package the Linux backend build
+        shell: pwsh
+        run: ./packaging/Build-Linux.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: spotlabs-linux-backend-x64-development
+          path: |
+            dist/linux-development/*.tar.gz
+            dist/linux-development/SHA256SUMS.txt
+            dist/linux-development/release-manifest.json

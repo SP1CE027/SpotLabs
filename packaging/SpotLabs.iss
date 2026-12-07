@@ -1,17 +1,17 @@
-#ifndef Payload
+﻿#ifndef Payload
   #error Supply the prepared payload directory.
 #endif
 
 [Setup]
 AppId={{58698A23-59F0-4A1C-B2CB-F127FA47B5BE}
 AppName=SpotLabs
-AppVersion=v1
-AppVerName=SpotLabs v1
+AppVersion={#ProductVersion}
+AppVerName=SpotLabs {#ProductVersion}
 AppPublisher=SpotLabs
 AppComments=Beyond streaming.
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.1.0.0
 VersionInfoProductName=SpotLabs
-VersionInfoDescription=SpotLabs v1 Setup
+VersionInfoDescription=SpotLabs {#ProductVersion} Setup
 DefaultDirName={localappdata}\SpotLabs
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -20,7 +20,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputPath}
-OutputBaseFilename=SpotLabs-v1
+OutputBaseFilename=SpotLabs-{#ProductVersion}
 SetupIconFile={#Artwork}\spotlabs.ico
 WizardImageFile={#Artwork}\wizard.bmp
 WizardSmallImageFile={#Artwork}\header.bmp

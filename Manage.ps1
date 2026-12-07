@@ -4,6 +4,7 @@ param(
     [string]$MusicRoot,
     [string]$BuildCache = (Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi/build-cache'),
     [string]$Phase1Snapshot,
+    [hashtable]$Downloader,
     [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
     [switch]$Packaged
 )
@@ -24,12 +25,21 @@ $spicetifyBase = Join-Path $env:APPDATA 'spicetify'
 $customApp = Join-Path $spicetifyBase 'CustomApps/local-hifi'
 $spicetify = Join-Path $base 'spicetify/spicetify.exe'
 $supportedSpotifyVersions = $compatibility.supportedSpotify
+$packagedStartMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'SpotLabs.lnk'
 $startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Spotify Local HiFi.lnk'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 function Invoke-Spicetify([string[]]$Arguments) {
-    & $spicetify @Arguments
-    if ($LASTEXITCODE) { throw "Spicetify command failed with exit code $LASTEXITCODE." }
+    if ($Arguments -notcontains 'apply') {
+        & $spicetify @Arguments
+        if ($LASTEXITCODE) { throw "Spicetify command failed with exit code $LASTEXITCODE." }
+        return
+    }
+    $log = & $spicetify @Arguments 2>&1 | ForEach-Object { [string]$_ }
+    if ($LASTEXITCODE -or ($log -join [Environment]::NewLine) -match 'Spotify version mismatch|Cannot find symbol for Custom app') {
+        throw 'Spicetify could not register custom apps with this Spotify build. Setup cannot safely apply SpotLabs.'
+    }
+    $log | Write-Host
 }
 
 function Set-LaunchShortcut([switch]$Remove) {
@@ -196,6 +206,8 @@ switch ($Action) {
             $token = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
         }
         $settings = [ordered]@{ Root = $MusicRoot; Port = 0; Token = $token }
+        if ($Downloader) { $settings.Downloader = $Downloader }
+        elseif ($previousSettings.Downloader) { $settings.Downloader = $previousSettings.Downloader }
         [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Compress), $utf8)
         Start-Local
         Set-Client
@@ -209,7 +221,8 @@ switch ($Action) {
             Spotify = $(if(Test-Path -LiteralPath $spotifyExe){ (Get-Item -LiteralPath $spotifyExe).VersionInfo.ProductVersion })
             Spicetify = $(if(Test-Path -LiteralPath $spicetify){ & $spicetify -v })
             Client = Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js')
-            StartMenuShortcut = Test-Path -LiteralPath $startMenuLink
+            StartMenuShortcut = (Test-Path -LiteralPath $packagedStartMenuLink) -or (Test-Path -LiteralPath $startMenuLink)
+            Compatibility = (Get-SpotifyCompatibility $hostFile $compatibility).Message
             BackendPid = $running.Id
             Startup = [bool](Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $spotLabsRunNames[0] -ErrorAction SilentlyContinue)
             Music = $(if(Test-Path -LiteralPath $config){ (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).Root })
@@ -222,8 +235,9 @@ switch ($Action) {
     'Stop' { Stop-Local }
     'Launch' {
         Confirm-SpotifySignature $hostFile
-        if ($hostFile.VersionInfo.ProductVersion -notin $supportedSpotifyVersions) {
-            Write-Warning 'This Spotify update requires a compatible SpotLabs release.'
+        $support = Get-SpotifyCompatibility $hostFile $compatibility
+        if (!$support.Supported) {
+            Write-Warning $support.Message
             Start-Process -FilePath $spotifyExe
             break
         }
@@ -235,7 +249,7 @@ switch ($Action) {
             Start-Process -FilePath $spotifyExe
         }
     }
-    'Repair' { Start-Local; Set-Client; if (!$Packaged) { Set-LaunchShortcut } }
+    'Repair' { $null = Confirm-Host; Start-Local; Set-Client; if (!$Packaged) { Set-LaunchShortcut } }
     'RestorePhase1' {
         $null = Confirm-Host
         if (!$Phase1Snapshot) {

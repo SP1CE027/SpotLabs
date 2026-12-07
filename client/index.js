@@ -142,6 +142,14 @@ function LocalLibrary({ bridge }) {
     return sortOptions.some(([key]) => key === stored) ? stored : "order";
   });
   const [limit, setLimit] = useState(80);
+  const [smartPlaylists, setSmartPlaylists] = useState([]);
+  useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    bridge.readSmartPlaylists().then(entries=>{if (live) setSmartPlaylists(entries);}).catch(()=>{});
+    return () => { live = false; };
+  }, [bridge, connected]);
+  const smart = collection.startsWith("smart:") ? smartPlaylists.find(item => item.ID === collection.slice(6)) : null;
   const [mode, setMode] = useState(null);
   const [endpoint, setEndpoint] = useState(null);
   const [palette, setPalette] = useState(null);
@@ -156,7 +164,7 @@ function LocalLibrary({ bridge }) {
   const favoriteKeys = Object.keys(saved.favorites || {}).sort().join(",");
   const historyKeys = JSON.stringify(saved.history || {});
   const filtered = useMemo(() => {
-    const source = terms.length ? tracks : selectTracks({ collection, tracks, saved });
+    const source = terms.length ? tracks : smart ? tracks.filter(track => matchesSmartPlaylist(smart, track, saved)) : selectTracks({ collection, tracks, saved });
     const result = terms.length ? source.filter(track => {
       const text = trackFields(track, playlistMap.get(track.folder)?.Name);
       return terms.every(term => text.includes(term));
@@ -168,10 +176,10 @@ function LocalLibrary({ bridge }) {
         (parseInt(a.tags?.track || "0",10) - parseInt(b.tags?.track || "0",10)));
     }
     return result;
-  }, [tracks, playlistMap, collection, terms, sort, favoriteKeys, historyKeys]);
+  }, [tracks, playlistMap, collection, terms, sort, favoriteKeys, historyKeys, smart]);
 
   const selected = playlistMap.get(collection);
-  const title = terms.length ? "Local search" : selected?.Name || ({
+  const title = terms.length ? "Local search" : smart?.Name || selected?.Name || ({
     home:"Local Music", search:"Search", all:"All Songs", unfiled:"Unfiled Music", favorites:"Liked Songs", recent:"Recently played"
   })[collection] || (collection.startsWith("album:") ? JSON.parse(collection.slice(6))[1] : collection.slice(7));
 
@@ -210,6 +218,7 @@ function LocalLibrary({ bridge }) {
       ...(track.folder ? [{title:"Open local folder collection", onClick:() => choose(track.folder)}] : []),
       ...(track.artist ? [{title:"Go to local artist", onClick:() => choose("artist:"+track.artist)}] : []),
       ...(track.album ? [{title:"Go to local album", onClick:() => choose("album:"+albumKey(track))}] : []),
+      ...(/\.(flac|mp3|m4a)$/i.test(track.filename) ? [{title:"Edit track metadata", onClick:()=>editTrackMetadata(bridge,track)}] : []),
       {title:"Audio file information", onClick:() => showTrackInfo(track)}
     ];
     window.LocalHiFiShell?.showMenu(anchor, "Actions for "+track.title, items, point);
@@ -319,7 +328,7 @@ function LocalLibrary({ bridge }) {
   const totalTime = totals.known
     ? (totals.known < filtered.length ? "at least " : "") + bridge.collectionDuration(totals.duration)
     : "";
-  const kind = collection.startsWith("folder-") ? "Local playlist" : collection.startsWith("artist:") ? "Local artist"
+  const kind = smart ? "Smart playlist" : collection.startsWith("folder-") ? "Local playlist" : collection.startsWith("artist:") ? "Local artist"
     : collection.startsWith("album:") ? "Local album" : "Local collection";
   const openGroups = terms.length > 0;
   const albums = openGroups ? [...new Map(filtered.filter(track => track.album).map(track => [albumKey(track),track])).values()].slice(0,6) : [];
@@ -348,7 +357,8 @@ function LocalLibrary({ bridge }) {
       h("div", { className:"lh-toolbar" },
         h("div", { className:"lh-tabs", "aria-label":"Local playback views" },
           !hostBar && tab("queue","Queue"),!hostBar && tab("now","Now Playing"),
-          (!current || !hostBar) && tab("output","Audio Output"))
+          (!current || !hostBar) && tab("output","Audio Output"),
+          tab("downloads","Downloads"), tab("smart","Smart playlists"), tab("stats","Listening statistics"), tab("control","Control Centre"))
       ),
       (!connected || error || state?.error || library.error) && h("div", { className:"lh-status", role:"status" },
         error || state?.error || library.error || "Connecting to the local audio service."),
@@ -361,13 +371,18 @@ function LocalLibrary({ bridge }) {
         range("Local playback position", saved.position || 0, current?.duration || 0, .1, value => bridge.command("seek",{value}), !state?.active),
         h("span", null, bridge.clock(saved.position) + " / " + bridge.clock(current?.duration))
       ),
+      panel === "control" && h(ControlCentre, {bridge, connected, library, setSmartPlaylists}),
+      panel === "downloads" && h(DownloadCentre, {bridge, connected}),
+      panel === "smart" && h(SmartPlaylists, {bridge, connected, entries:smartPlaylists, setEntries:setSmartPlaylists,
+        open:item=>choose("smart:"+item.ID)}),
+      panel === "stats" && h(ListeningStatistics, {bridge, connected}),
       panel === "output" && h("section", { className:"lh-section" },
         h("h1", null, "Audio Output"),
         h("div", { className:"lh-settings" },
           h("label", null, "Device", h("select", {value:availableEndpoint,onChange:event=>setEndpoint(event.target.value)},
-            !state?.devices?.some(device => device.id === availableEndpoint) && h("option", {value:availableEndpoint}, availableEndpoint === "auto" ? "Windows default" : "Saved device (unavailable)"),
+            !state?.devices?.some(device => device.id === availableEndpoint) && h("option", {value:availableEndpoint}, availableEndpoint === "auto" ? "System default" : "Saved device (unavailable)"),
             ...((state?.devices || []).map(device => h("option", {key:device.id,value:device.id}, device.name))))),
-          h("label", null, "Requested mode", h("select", {value:availableMode ? "exclusive" : "shared", onChange:event=>setMode(event.target.value==="exclusive")},
+          diagnostics.exclusiveAvailable !== false && h("label", null, "Requested mode", h("select", {value:availableMode ? "exclusive" : "shared", onChange:event=>setMode(event.target.value==="exclusive")},
             h("option", {value:"shared"}, "WASAPI Shared"),h("option", {value:"exclusive"}, "WASAPI Exclusive"))),
           control("Apply output", () => bridge.command("output",{text:availableEndpoint,flag:availableMode}), {className:"lh-primary", disabled:!connected})
         ),
@@ -493,4 +508,379 @@ function LocalLibrary({ bridge }) {
       )
     )
   );
+}
+
+function ControlCentre({bridge, connected, library, setSmartPlaylists}) {
+  const [roots, setRoots] = useState(null);
+  const [path, setPath] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    bridge.readMusicRoots().then(value => { if (live) setRoots(value); })
+      .catch(error => { if (live) setMessage(error.message); });
+    return () => { live = false; };
+  }, [bridge, connected, library.version]);
+
+  async function save(paths) {
+    setSaving(true);
+    setMessage("");
+    try {
+      setRoots(await bridge.saveMusicRoots(paths));
+      setPath("");
+      setMessage("Library scan requested.");
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const extras = (roots || []).filter(item => !item.primary);
+  return h("section", {className:"lh-section lh-management"},
+    h("h1", null, "Control Centre"),
+    h("h2", null, "Library folders"),
+    roots && h("ul", {className:"lh-queue"}, ...roots.map(item =>
+      h("li", {key:item.path},
+        h("span", null, item.path, item.primary && " · Primary", !item.available && " · Unavailable"),
+        !item.primary && control("Remove", () => save(extras.filter(other => other !== item).map(other => other.path)),
+          {className:"lh-chip", disabled:saving || !connected, "aria-label":"Remove "+item.path})))),
+    h("form", {className:"lh-management-form",onSubmit:event => {
+      event.preventDefault();
+      if (path.trim()) save([...extras.map(item => item.path), path.trim()]);
+    }},
+      h("label", null, "Music folder path",
+        h("input", {value:path, onChange:event => setPath(event.target.value), required:true})),
+      h("button", {className:"lh-chip", type:"submit", disabled:!roots || !connected || saving}, "Add folder"),
+      control("Rescan", () => save(extras.map(item => item.path)), {className:"lh-chip", disabled:!roots || !connected || saving})),
+    h("p", {role:"status"}, message || (roots ? (library.tracks?.length || 0) + " tracks indexed" : "Waiting for the library service.")),
+    h(PortableControls, {bridge, connected, setSmartPlaylists}));
+}
+
+function DownloadCentre({bridge, connected}) {
+  const [job, setJob] = useState(null);
+  const [urls, setUrls] = useState("");
+  const [error, setError] = useState("");
+  const [profiles, setProfiles] = useState([]);
+  const [profile, setProfile] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [selected, setSelected] = useState("");
+  const [library, setLibrary] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+
+  useEffect(() => {
+    if (!connected) return;
+    let closed = false;
+    let timer;
+    async function refresh() {
+      try {
+        if (!document.hidden) {
+          const next = await bridge.readDownloads();
+          if (!closed) setJob(next);
+        }
+      } catch (issue) {
+        if (!closed) setError(issue.message);
+      } finally {
+        if (!closed) timer = setTimeout(refresh, document.hidden ? 4000 : 800);
+      }
+    }
+    refresh();
+    return () => { closed = true; clearTimeout(timer); };
+  }, [bridge, connected]);
+
+  const terminal = job?.events?.findLast(entry => entry.event === "result" || entry.event === "error");
+  const progress = job?.events?.findLast(entry => entry.event === "progress")?.data;
+  const playlistEvents = (job?.events || []).filter(entry => entry.event === "playlist-result");
+  useEffect(() => {
+    if (!terminal || terminal.event !== "result") return;
+    if (job.action === "profiles") setProfiles(terminal.data);
+    if (job.action === "settings") setSettings(terminal.data);
+    if (terminal.data?.playlists) setLibrary(terminal.data);
+  }, [job?.id, job?.running, job?.action]);
+
+  const busy = !connected || !job?.available || job.running || submitting;
+  const inputs = urls.split(/\s+/).map(url => url.trim()).filter(Boolean);
+  async function dispatch(action, extra = {}) {
+    setSubmitting(true);
+    setError("");
+    try {
+      setJob(await bridge.downloadAction({action, profile:profile || undefined, browserConsent:consent, ...extra}));
+    } catch (issue) {
+      setError(issue.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  const button = (text, action, unavailable = false, extra = {}) =>
+    control(text, () => dispatch(action, extra), {className:"lh-chip", disabled:busy || unavailable});
+  const pauseable = ["download","resume","retry","sync","upgrade","verify","repair-artwork","preview","auth"].includes(job?.action);
+  const preview = job?.action === "preview" && terminal?.event === "result" ? terminal.data : null;
+  const diagnostics = job?.action === "diagnostics" && terminal?.event === "result" ? terminal.data : null;
+
+  return h("section", {className:"lh-section lh-management"},
+    h("h1", null, "Downloads"),
+    job?.available === false && h("p", {role:"status"}, "The downloader runtime is unavailable."),
+    h("label", null, "Playlist URLs", h("textarea", {rows:4, value:urls,
+      onChange:event => setUrls(event.target.value), placeholder:"One YouTube or YouTube Music playlist URL per line",
+      disabled:busy})),
+    h("div", {className:"lh-tabs"},
+      button("Preview", "preview", inputs.length !== 1, {urls:inputs}),
+      button("Download", "download", !inputs.length, {urls:inputs}),
+      button("Resume", "resume", false, {playlist:selected || undefined}),
+      button("Open destination", "open-destination")),
+    preview && h("p", null, preview.title + " · " + preview.accessible + " accessible tracks"),
+    h("details", null, h("summary", null, "Download history and maintenance"),
+      h("div", {className:"lh-tabs"},
+        button("Show playlists", "status"),
+        button("Open logs", "open-logs"),
+        button("Verify files", "verify"),
+        button("Repair artwork", "repair-artwork"),
+        button("Check dependency versions", "diagnostics"),
+        control("Update dependencies", () => setPendingAction("update"), {className:"lh-chip", disabled:busy}),
+        control("Clear saved queue", () => setPendingAction("clear-queue"), {className:"lh-chip", disabled:busy})),
+      library && h("label", null, "Tracked playlist", h("select", {value:selected, onChange:event=>setSelected(event.target.value)},
+        h("option",{value:""},"All tracked playlists"), ...library.playlists.map(item =>
+          h("option", {key:item.id,value:item.id}, item.title)))),
+      h("div", {className:"lh-tabs"},
+        button("Retry failed tracks", "retry", false, {playlist:selected || undefined}),
+        button("Sync playlist", "sync", false, {playlist:selected || undefined}),
+        button("Check quality upgrades", "upgrade", false, {playlist:selected || undefined})),
+      library && h("p", null, "Saved queue · "+library.queued),
+      diagnostics && h("ul", null, ...Object.entries(diagnostics.tools).map(([name,version]) =>
+        h("li", {key:name}, name + " · " + (version || "Unavailable"))),
+        h("li", null, (diagnostics.freeBytes / 1073741824).toFixed(1) + " GiB free"))),
+    pendingAction && h("div", {role:"group", "aria-label":"Confirm download maintenance"},
+      h("p", null, pendingAction === "update" ? "Check official releases and install verified dependency updates?" : "Clear the saved queue? Completed audio files will be kept."),
+      control("Confirm", () => { dispatch(pendingAction); setPendingAction(null); }, {className:"lh-chip", disabled:busy}),
+      control("Back", () => setPendingAction(null), {className:"lh-chip"})),
+    h("details", null, h("summary", null, "Firefox authentication"),
+      h("p", null, "With your consent, the downloader reads session cookies from the selected Firefox profile for YouTube. Leave the profile blank to use public access."),
+      button("Detect Firefox profiles", "profiles"),
+      h("label", null, "Firefox profile", h("select", {value:profile, disabled:busy,
+        onChange:event=>{setProfile(event.target.value);setConsent(false);}},
+        h("option",{value:""},"Public access"), ...profiles.map(item => h("option",{key:item.id,value:item.id},item.name)))),
+      profile && h("label", null, h("input", {type:"checkbox",checked:consent,disabled:busy,
+        onChange:event=>setConsent(event.target.checked)}), "Allow SpotLabs to read the selected Firefox session"),
+      button("Check sign-in", "auth", !profile || !consent),
+      job?.action === "auth" && terminal?.event === "result" &&
+        h("p",{role:"status"},terminal.data.signedIn ? "YouTube accepted the Firefox session." : "No YouTube sign-in cookies detected.")),
+    h("details", null, h("summary", null, "Downloader settings"),
+      button("Load settings", "settings"),
+      settings && h("form", {className:"lh-management-form", onSubmit:event => {
+        event.preventDefault();
+        dispatch("save-settings", {settings});
+      }}, ...[["workers","Initial workers",1,8],["max_workers","Maximum workers",1,8],
+        ["fragments","Fragments",1,8],["reserve_mib","Free-space reserve (MiB)",64,32768]].map(([key,label,min,max]) =>
+        h("label",{key},label,h("input",{type:"number",min,max,value:settings[key],required:true,
+          onChange:event=>setSettings({...settings,[key]:Number(event.target.value)})}))),
+        h("label", null, h("input",{type:"checkbox",checked:settings.adaptive,
+          onChange:event=>setSettings({...settings,adaptive:event.target.checked})}), "Adaptive workers"),
+        h("button",{type:"submit",className:"lh-chip",disabled:busy},"Save settings"))),
+    h("div", {role:"status"}, error || (terminal?.event === "error" && terminal.data.message) ||
+      (job?.running ? "Download operation running" : terminal?.data?.cancelled ? "Cancelled" :
+        terminal?.data?.paused ? "Paused" : terminal?.event === "result" ? "Operation finished" : "")),
+    job?.running && pauseable && h("div", {className:"lh-tabs"},
+      control("Pause",()=>dispatch("pause"),{className:"lh-chip",disabled:submitting}),
+      control("Cancel",()=>dispatch("cancel"),{className:"lh-chip",disabled:submitting})),
+    progress && h("section", {className:"lh-download-progress"},
+      h("h2", null, progress.title),
+      h("p", null, progress.verified + " verified · " + progress.pending + " pending · " + progress.failed + " failed"),
+      ...progress.active.map((item,index) => h("div", {key:item.title+"-"+index},
+        h("p", null, [item.title,item.stage,item.codec].filter(Boolean).join(" · ")),
+        item.totalBytes > 0 && item.bytes !== null && h("progress",{max:item.totalBytes, value:item.bytes, "aria-label":item.title}),
+        item.bytesPerSecond > 0 && h("span", null, " "+Math.round(item.bytesPerSecond/1024)+" KiB/s")))),
+    ...playlistEvents.map(({data},index) => h("p",{key:data.id+"-"+index},data.message || "Playlist "+data.status)));
+}
+
+function ListeningStatistics({bridge, connected}) {
+  const [period, setPeriod] = useState("month");
+  const [stats, setStats] = useState(null);
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    setStatus("Loading listening statistics.");
+    setStats(null);
+    bridge.readListening(period).then(value => {
+      if (!live) return;
+      setStats(value);
+      setStatus("");
+    }).catch(error => { if (live) setStatus(error.message); });
+    return () => { live = false; };
+  }, [bridge, connected, period]);
+  function ranks(title, values, artistOnly = false) {
+    return values?.length > 0 && h("div", null, h("h2",null,title),
+      h("ol", null, ...values.map((item,index) => h("li",{key:index},
+        [artistOnly ? item.Artist : item.Title, item.Plays + " plays", bridge.collectionDuration(item.Seconds)].join(" · ")))));
+  }
+  return h("section", {className:"lh-section lh-management"},
+    h("h1",null,"Listening statistics"),
+    h("label",null,"Period",h("select",{value:period,onChange:event=>setPeriod(event.target.value)},
+      h("option",{value:"week"},"Last 7 days"),h("option",{value:"month"},"Last 30 days"),
+      h("option",{value:"year"},"This year"),h("option",{value:"all"},"All time"))),
+    status && h("p",{role:"status"},status),
+    stats && h("p",null,(bridge.collectionDuration(stats.Seconds) || "0 minutes") + " listened · " + stats.Plays + " plays"),
+    ranks("Most played tracks",stats?.Tracks),ranks("Most played artists",stats?.Artists,true),
+    ranks("Recently played",stats?.Recent),
+    stats && Object.keys(stats.Activity).length > 0 && h("details",null,h("summary",null,"Listening by day"),
+      h("ul",null,...Object.entries(stats.Activity).sort(([a],[b])=>b.localeCompare(a))
+        .map(([day,seconds])=>h("li",{key:day},day+" · "+bridge.collectionDuration(seconds))))));
+}
+
+const smartFields = [
+  ["artist","Artist"], ["album","Album"], ["genre","Genre"], ["codec","Codec"], ["sample-rate","Sample rate (Hz)"],
+  ["liked","Liked tracks"], ["played","Frequently played"], ["lossless","Lossless audio"]
+];
+const smartFlags = ["liked","played","lossless"];
+
+function matchesSmartPlaylist(rule, track, saved) {
+  if (rule.Field === "liked") return Boolean(saved.favorites?.[track.id]);
+  if (rule.Field === "played") return (saved.history?.[track.id]?.count || 0) >= 2;
+  if (rule.Field === "sample-rate") return track.rate === Number(rule.Value);
+  if (rule.Field === "lossless") return /^(flac|alac|ape|wavpack|tta|pcm_.+)$/.test(track.codec);
+  const candidate = rule.Field === "genre" ? track.tags?.genre : track[rule.Field];
+  return searchable(candidate).includes(searchable(rule.Value)) && Boolean(searchable(rule.Value));
+}
+
+function SmartPlaylists({bridge, connected, entries, setEntries, open}) {
+  const [edit, setEdit] = useState({ID:"",Name:"",Field:"artist",Value:""});
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  async function save(next) {
+    setBusy(true);
+    setMessage("");
+    try {
+      setEntries(await bridge.saveSmartPlaylists(next));
+      setEdit({ID:"",Name:"",Field:"artist",Value:""});
+    } catch(error) {
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function submit(event) {
+    event.preventDefault();
+    const ID = edit.ID || Array.from(crypto.getRandomValues(new Uint8Array(12)),byte=>byte.toString(16).padStart(2,"0")).join("");
+    const item = {...edit, ID, Name:edit.Name.trim(), Value:smartFlags.includes(edit.Field) ? "" : edit.Value.trim()};
+    save(edit.ID ? entries.map(entry=>entry.ID===edit.ID ? item : entry) : [...entries,item]);
+  }
+  return h("section",{className:"lh-section lh-management"},
+    h("h1",null,"Smart playlists"),
+    h("ul",{className:"lh-queue"}, ...entries.map(item=>h("li",{key:item.ID},
+      control(item.Name,()=>open(item),{className:"lh-link"}),
+      control("Edit",()=>setEdit(item),{className:"lh-chip",disabled:busy,"aria-label":"Edit "+item.Name}),
+      control("Remove",()=>save(entries.filter(entry=>entry.ID!==item.ID)),
+        {className:"lh-chip",disabled:busy || !connected,"aria-label":"Remove "+item.Name})))),
+    h("form",{className:"lh-management-form",onSubmit:submit},
+      h("label",null,"Name",h("input",{value:edit.Name,required:true,maxLength:100,onChange:event=>setEdit({...edit,Name:event.target.value})})),
+      h("label",null,"Rule",h("select",{value:edit.Field,onChange:event=>setEdit({...edit,Field:event.target.value,Value:""})},
+        ...smartFields.map(([value,label])=>h("option",{key:value,value},label)))),
+      !smartFlags.includes(edit.Field) && h("label",null,"Match",h("input",{value:edit.Value,required:true,maxLength:100,
+        type:edit.Field==="sample-rate" ? "number" : "text",onChange:event=>setEdit({...edit,Value:event.target.value})})),
+      h("button",{type:"submit",className:"lh-chip",disabled:busy || !connected},edit.ID ? "Save changes" : "Create playlist")),
+    message && h("p",{role:"status"},message));
+}
+
+function editTrackMetadata(bridge, track) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "lh-cover-dialog lh-management";
+  dialog.setAttribute("aria-label","Edit track metadata");
+  const form = document.createElement("form");
+  const title = document.createElement("h2");
+  title.textContent = "Edit track metadata";
+  form.append(title);
+  const fields = new Map();
+  for (const [key,name] of [["title","Title"],["artist","Artist"],["album","Album"],["album_artist","Album artist"],
+    ["genre","Genre"],["track","Track number"],["disc","Disc number"],["date","Release year"]]) {
+    const label = document.createElement("label");
+    label.textContent = name;
+    const input = document.createElement("input");
+    input.value = track.tags?.[key] || "";
+    input.maxLength = 400;
+    label.append(input);
+    fields.set(key,input);
+    form.append(label);
+  }
+  const status = document.createElement("p");
+  status.textContent = "Saving updates the file on disk. SpotLabs keeps an original copy.";
+  status.setAttribute("role","status");
+  const save = document.createElement("button");
+  save.textContent = "Save to file";
+  save.type = "submit";
+  const cancel = document.createElement("button");
+  cancel.textContent = "Cancel";
+  cancel.type = "button";
+  cancel.onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const changed = Object.fromEntries([...fields].filter(([,input])=>input.value!==input.defaultValue)
+      .map(([key,input])=>[key,input.value]));
+    if (!Object.keys(changed).length) return dialog.close();
+    save.disabled = cancel.disabled = true;
+    try {
+      await bridge.editMetadata(track.id,changed);
+      dialog.close();
+    } catch(error) {
+      status.textContent = error.message;
+      save.disabled = cancel.disabled = false;
+    }
+  };
+  for(const input of fields.values()) input.defaultValue = input.value;
+  dialog.addEventListener("cancel",event=>{if (save.disabled) event.preventDefault();});
+  dialog.addEventListener("close",()=>dialog.remove(),{once:true});
+  form.append(status,save,cancel);
+  dialog.append(form);
+  document.querySelector(".lh-app").append(dialog);
+  dialog.showModal();
+}
+
+function PortableControls({bridge, connected, setSmartPlaylists}) {
+  const [status,setStatus] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [file,setFile] = useState(null);
+  async function exportData() {
+    setBusy(true);
+    setStatus("");
+    try {
+      const data = await bridge.exportPortable();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "SpotLabs-library.json";
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),10000);
+      setStatus("Portable data exported.");
+    } catch(error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function importData() {
+    if (!file || file.size > 16*1024*1024) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      const result = await bridge.importPortable(JSON.parse(await file.text()));
+      setSmartPlaylists(await bridge.readSmartPlaylists());
+      setFile(null);
+      setStatus("Imported portable data. "+result.unmatched+" track references could not be matched.");
+    } catch(error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return h("section",null,
+    h("h2",null,"Portable library settings"),
+    h("p",null,"Keep your folders in the same order on the destination PC to match tracks by their relative paths."),
+    control("Export",exportData,{className:"lh-chip",disabled:busy || !connected}),
+    h("label",null,"SpotLabs backup file",h("input",{type:"file",accept:".json,application/json",disabled:busy,
+      onChange:event=>{setFile(event.target.files[0] || null);setStatus("");}})),
+    file?.size > 16*1024*1024 && h("p",null,"The backup exceeds the 16 MiB import limit."),
+    control("Import and merge",importData,{className:"lh-chip",disabled:busy || !connected || !file || file.size>16*1024*1024}),
+    status && h("p",{role:"status"},status));
 }

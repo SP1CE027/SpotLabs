@@ -19,7 +19,7 @@ import (
 )
 
 const origin = "https://xpui.app.spotify.com"
-const bridgeVersion = "1.0.0"
+const bridgeVersion = "1.1.0"
 const bridgeProtocol = "2"
 
 type startupError struct {
@@ -32,6 +32,7 @@ func (e startupError) Error() string { return e.err.Error() }
 type Config struct {
 	Root, Token string
 	Port        int
+	Downloader  downloaderConfig
 }
 
 func readJSON(path string, destination any) error {
@@ -140,6 +141,12 @@ func run() (runErr error) {
 	}
 	log.Printf("SpotLabs %s ready on loopback port %d (PID %d)", bridgeVersion, config.Port, os.Getpid())
 	library := newLibrary(config.Root, dir, base)
+	downloads := newDownloader(config.Downloader)
+	if _, err := os.Stat(filepath.Join(base, "library-roots.json")); os.IsNotExist(err) && downloads.state.Available && !pathWithin(config.Root, config.Downloader.Saves) {
+		if err := library.addDownloadDirectory(config.Downloader.Saves); err != nil {
+			log.Printf("Downloader library folder could not be registered: %v", err)
+		}
+	}
 	player := newPlayer(engine, library, base)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -158,11 +165,11 @@ func run() (runErr error) {
 		}
 	}()
 	server := http.Server{ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
-		Handler: bridge(config, address, library, player)}
+		Handler: bridge(ctx, config, address, library, player, downloads)}
 	return server.Serve(listener)
 }
 
-func bridge(config Config, address string, library *Library, player *Player) http.Handler {
+func bridge(ctx context.Context, config Config, address string, library *Library, player *Player, downloads *downloader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -210,6 +217,106 @@ func bridge(config Config, address string, library *Library, player *Player) htt
 				return
 			}
 			respond(w, snapshot)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/portable":
+			player.mu.Lock()
+			data, err := player.exportPortable()
+			player.mu.Unlock()
+			if err != nil {
+				http.Error(w, "could not export portable data", http.StatusInternalServerError)
+				return
+			}
+			respond(w, data)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/portable":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+			decoder.DisallowUnknownFields()
+			var data portableData
+			if decoder.Decode(&data) != nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid SpotLabs backup", http.StatusBadRequest)
+				return
+			}
+			player.mu.Lock()
+			unmatched, err := player.importPortable(data)
+			player.mu.Unlock()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			respond(w, map[string]int{"unmatched": unmatched})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/smart-playlists":
+			entries, err := library.smartPlaylists()
+			if err != nil {
+				http.Error(w, "smart playlists are unavailable", http.StatusInternalServerError)
+				return
+			}
+			respond(w, entries)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/smart-playlists":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 48<<10))
+			decoder.DisallowUnknownFields()
+			var entries []smartPlaylist
+			if decoder.Decode(&entries) != nil || entries == nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid playlist rules", http.StatusBadRequest)
+				return
+			}
+			if err := library.saveSmartPlaylists(entries); err != nil {
+				http.Error(w, "could not save the smart playlist rules", http.StatusUnprocessableEntity)
+				return
+			}
+			respond(w, entries)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/listening":
+			period := r.URL.Query().Get("period")
+			if period != "week" && period != "month" && period != "year" && period != "all" {
+				http.Error(w, "invalid listening period", http.StatusBadRequest)
+				return
+			}
+			player.mu.Lock()
+			stats := player.listening.statistics(period, time.Now())
+			player.mu.Unlock()
+			respond(w, stats)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/downloads":
+			respond(w, downloads.snapshot())
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/downloads":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 48<<10))
+			decoder.DisallowUnknownFields()
+			var request downloadRequest
+			if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid downloader request", http.StatusBadRequest)
+				return
+			}
+			if err := downloads.request(ctx, request); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			respond(w, downloads.snapshot())
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/library-roots":
+			respond(w, library.musicRootStatuses())
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/library-roots":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+			var roots []string
+			if decoder.Decode(&roots) != nil || roots == nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid music folders", http.StatusBadRequest)
+				return
+			}
+			if err := library.setExtraMusicRoots(roots); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			respond(w, library.musicRootStatuses())
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/art/"):
 			id, key, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/art/"), "/")
 			if !ok || len(key) != 32 || (len(id) != 32 && !(strings.HasPrefix(id, "folder-") && len(id) == 39)) {
@@ -223,6 +330,25 @@ func bridge(config Config, address string, library *Library, player *Player) htt
 			}
 			w.Header().Set("Content-Type", "image/jpeg")
 			http.ServeFile(w, r, path)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/metadata/"):
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+			var fields map[string]string
+			if decoder.Decode(&fields) != nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid metadata request", http.StatusBadRequest)
+				return
+			}
+			id := strings.TrimPrefix(r.URL.Path, "/v1/metadata/")
+			// Metadata stream-copy can take longer than ordinary transport requests.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(55 * time.Second))
+			if err := library.editMetadata(r.Context(), id, fields); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/playlist-cover/"):
 			if r.Header.Get("Content-Type") != "image/png" {
 				http.Error(w, "A PNG preview is required.", http.StatusUnsupportedMediaType)
