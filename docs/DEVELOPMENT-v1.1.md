@@ -4,7 +4,7 @@ The Windows v1.1 development installer and ZIP are unsigned. The Linux x64 devel
 
 ## Compatibility
 
-Windows Spotify 1.3.12.2781 was present and its Spotify AB signature validated. An isolated run of Spicetify 2.46.7 preserved the system install and generated the SpotLabs route file but explicitly reported a Spotify version mismatch. Setup now treats that output as failure. The inherited v1 compatibility list still governs patching. A trusted exact Spotify replacement package is required before offering a managed downgrade or upgrade.
+Windows Spotify 1.3.12.2781 was present and its Spotify AB signature validated. An initial isolated copy omitted Spotify.dll and the V8 snapshot and gave a false version mismatch. With the full required host files, Spicetify 2.46.7 extracted the snapshot and generated the SpotLabs route without a version-mismatch error. Run tests/Test-SpotifyHost.ps1 to repeat the static check. Setup treats a reported custom-app mismatch as a failure even if the command exits successfully. The inherited v1 compatibility list still governs live patching while this candidate awaits Local and Online mode testing. A trusted exact Spotify replacement package is required before offering a managed downgrade or upgrade.
 
 The Linux backend uses libmpv through its system shared library, uses the audio driver reported by libmpv, and provides basic MPRIS transport. The x64 binary cross-compiled on Windows. Installation on a Linux desktop, system audio, MPRIS, and the Spotify integration require native testing. The bundle makes no distribution or desktop environment approval claims.
 
