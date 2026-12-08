@@ -226,6 +226,8 @@
     command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
     checkRelease: (installed, preview) => request("releases?" + new URLSearchParams({installed, preview})).then(response => response.json()),
+    readHealth: () => request("health").then(response => response.json()),
+    readUpdateHistory: () => request("update-history").then(response => response.json()),
     readMusicRoots: () => request("library-roots").then(response => response.json()),
     saveMusicRoots: roots => request("library-roots", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(roots)

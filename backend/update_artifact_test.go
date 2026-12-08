@@ -9,9 +9,40 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestReadUpdateHistory(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "update-history.ndjson")
+	if runtime.GOOS == "windows" {
+		path = filepath.Join(base, "updates", "history.ndjson")
+		if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := readUpdateHistory(base)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("missing history: %v, %v", entries, err)
+	}
+	input := "\ufeff{\"at\":\"2026-12-08T11:30:00.0000001Z\",\"action\":\"Installed\",\"version\":\"v26.12.8\",\"message\":\"local file details\"}\r\n" +
+		"{\"at\":\"2026-12-08T11:40:00+00:00\",\"action\":\"rollback\",\"version\":\"v26.12.8\"}\n" +
+		"{\"at\":\"2026-12-08T11:50:00Z\",\"action\":\"ignored\",\"version\":\"v26.12.8\"}\n" +
+		"{\"action\":\"an interrupted write\""
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = readUpdateHistory(base)
+	if err != nil || len(entries) != 2 || entries[0].Action != "rollback" || entries[1].Action != "Installed" {
+		t.Fatalf("expected two recognised entries, newest first: %v, %v", entries, err)
+	}
+	public, err := json.Marshal(entries)
+	if err != nil || strings.Contains(string(public), "local file details") {
+		t.Fatalf("unexpected public update history: %s, %v", public, err)
+	}
+}
 
 func TestStageSignedUpdate(t *testing.T) {
 	const tag = "v26.12.9"

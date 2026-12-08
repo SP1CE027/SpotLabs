@@ -584,6 +584,7 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
       Spicetify.Config?.custom_apps?.includes("marketplace") &&
         control("Spicetify Marketplace", () => Spicetify.Platform.History.push("/marketplace"), {className:"lh-chip"})),
     installation && h(SpotLabsUpdates, {bridge, connected, installation}),
+    h(SpotLabsMaintenance, {bridge, library, roots}),
     installation && h("section", null,
       h("h2", null, "About"),
       h("p", null, "SpotLabs " + installation.release + (installation.preview ? " preview" : "") + " · Beyond streaming."),
@@ -593,10 +594,44 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
       h("a", {href:"https://github.com/SP1CE027/SpotLabs", target:"_blank", rel:"noreferrer"}, "Project and third-party notices")));
 }
 
+function SpotLabsMaintenance({bridge, library, roots}) {
+  const [diagnostics, setDiagnostics] = useState(null);
+  const [error, setError] = useState("");
+  const [requesting, setRequesting] = useState(false);
+  async function run() {
+    setRequesting(true);
+    setError("");
+    try {
+      const [health, downloads] = await Promise.all([bridge.readHealth(), bridge.readDownloads()]);
+      setDiagnostics({health, downloads});
+    } catch (failure) { setError(failure.message); }
+    finally { setRequesting(false); }
+  }
+  const {health, downloads} = diagnostics || {};
+  const downloadState = downloads?.available === false ? "Unavailable" : downloads?.running ? "Busy" : "Idle";
+  return h("section", null,
+    h("h2", null, "Maintenance"),
+    control(requesting ? "Checking…" : "Check backend health", run, {className:"lh-chip", disabled:requesting}),
+    error && h("p", {role:"status"}, error),
+    health && h("dl", {className:"lh-diagnostics"},
+      h("dt", null, "Audio backend"), h("dd", null, `${health.audio} · ${health.version} · Protocol ${health.protocol}`),
+      h("dt", null, "Library"), h("dd", null, `${library.tracks?.length || 0} tracks · ${(roots || []).filter(root => root.available).length} available folders`),
+      h("dt", null, "Downloader"), h("dd", null, downloadState)),
+    h("a", {href:"https://github.com/SP1CE027/SpotLabs#repair-and-compatibility", target:"_blank", rel:"noreferrer"}, "Repair and recovery instructions"));
+}
+
 function SpotLabsUpdates({bridge, connected, installation}) {
   const [result, setResult] = useState(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState("");
+  async function watchHistory(event) {
+    if (!event.currentTarget.open || !connected) return;
+    setHistoryError("");
+    try { setHistory(await bridge.readUpdateHistory()); }
+    catch (failure) { setHistoryError(failure.message); }
+  }
   async function check() {
     setChecking(true);
     setError("");
@@ -620,7 +655,14 @@ function SpotLabsUpdates({bridge, connected, installation}) {
     (error || result) && h("p", {role:"status"}, error || messages[result.status]),
     result?.page && h("a", {href:result.page, target:"_blank", rel:"noreferrer"}, "View release on GitHub"),
     result?.notes && h("details", null, h("summary", null, "Release notes"),
-      h("p", {style:{whiteSpace:"pre-wrap"}}, result.notes)));
+      h("p", {style:{whiteSpace:"pre-wrap"}}, result.notes)),
+    connected && h("details", {onToggle:watchHistory}, h("summary", null, "Update history"),
+      historyError && h("p", {role:"status"}, historyError),
+      history?.length > 0 ? h("ul", null, ...history.map((item,index) =>
+        h("li", {key:index}, [new Date(item.at).toLocaleString(), item.version, ({
+          Installed:"Installed", installed:"Installed", Failed:"Update failed", Recover:"Recovered", recovered:"Recovered",
+          Rollback:"Rolled back", rollback:"Rolled back", "update-rolled-back":"Failed update rolled back"
+        })[item.action]].join(" · ")))) : history && h("p", null, "No SpotLabs updates recorded.")));
 }
 
 function DownloadCentre({bridge, connected}) {

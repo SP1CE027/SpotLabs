@@ -173,11 +173,11 @@ func run() (runErr error) {
 		}
 	}()
 	server := http.Server{ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
-		Handler: bridge(ctx, config, address, library, player, downloads)}
+		Handler: bridge(ctx, config, address, base, library, player, downloads)}
 	return server.Serve(listener)
 }
 
-func bridge(ctx context.Context, config Config, address string, library *Library, player *Player, downloads *downloader) http.Handler {
+func bridge(ctx context.Context, config Config, address, data string, library *Library, player *Player, downloads *downloader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -205,6 +205,13 @@ func bridge(ctx context.Context, config Config, address string, library *Library
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
 			respond(w, map[string]string{"version": bridgeVersion, "protocol": bridgeProtocol,
 				"pid": strconv.Itoa(os.Getpid()), "audio": "ready", "session": player.session})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/update-history":
+			entries, err := readUpdateHistory(data)
+			if err != nil {
+				http.Error(w, "could not read SpotLabs update history", http.StatusInternalServerError)
+				return
+			}
+			respond(w, entries)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/state":
 			player.mu.Lock()
 			query := r.URL.Query()

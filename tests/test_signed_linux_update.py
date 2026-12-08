@@ -9,6 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 
 
 def run(*command, **kwargs):
@@ -84,6 +87,23 @@ def main(archive):
         assert track.read_bytes() == b'fixture outside the signed update'
         history = run(*command('history'), env=env, capture_output=True).stdout
         assert [json.loads(line)['action'] for line in history.splitlines()] == ['installed', 'update-rolled-back', 'rollback']
+        with subprocess.Popen([app / 'run-backend.sh'], env=env) as backend:
+            try:
+                for _ in range(60):
+                    try:
+                        port = json.loads((state / 'config.json').read_text())['Port']
+                        request = urllib.request.Request(f'http://127.0.0.1:{port}/v1/update-history',
+                            headers={'Origin': 'https://xpui.app.spotify.com', 'Authorization': 'Bearer ' + settings['Token']})
+                        with urllib.request.urlopen(request, timeout=1) as response:
+                            entries = json.load(response)
+                        break
+                    except urllib.error.URLError:
+                        time.sleep(0.1)
+                else:
+                    raise RuntimeError('The backend did not serve update history.')
+                assert [entry['action'] for entry in entries] == ['rollback', 'update-rolled-back', 'installed']
+            finally:
+                backend.terminate()
         print('Signed Linux update, real audio health check, automatic recovery, history and rollback passed.')
 
 

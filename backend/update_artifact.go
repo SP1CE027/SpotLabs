@@ -226,3 +226,57 @@ func runUpdateStager(args []string) error {
 	}
 	return saveJSON(filepath.Join(destination, "verified.json"), asset)
 }
+
+type updateHistoryEntry struct {
+	At      time.Time `json:"at"`
+	Action  string    `json:"action"`
+	Version string    `json:"version"`
+}
+
+func readUpdateHistory(base string) ([]updateHistoryEntry, error) {
+	const limit = 32 << 10
+	path := filepath.Join(base, "update-history.ndjson")
+	if runtime.GOOS == "windows" {
+		path = filepath.Join(base, "updates", "history.ndjson")
+	}
+	entries := make([]updateHistoryEntry, 0)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return entries, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("update history is not an ordinary file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	offset := max(0, info.Size()-limit)
+	data, err := io.ReadAll(io.NewSectionReader(file, offset, limit))
+	if err != nil {
+		return nil, err
+	}
+	if offset != 0 {
+		_, data, _ = bytes.Cut(data, []byte{'\n'})
+	}
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		var entry updateHistoryEntry
+		if err = json.Unmarshal(bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf}), &entry); err != nil || entry.At.IsZero() {
+			continue
+		}
+		if _, valid := parseDateRelease(entry.Version); !valid {
+			continue
+		}
+		switch entry.Action {
+		case "Installed", "Failed", "Recover", "Rollback", "installed", "update-rolled-back", "recovered", "rollback":
+			entries = append(entries, entry)
+		}
+	}
+	entries = entries[max(0, len(entries)-30):]
+	slices.Reverse(entries)
+	return entries, nil
+}
