@@ -79,7 +79,7 @@ begin
 end;
 
 function StagePayload: Boolean;
-var Code: Integer; Folder, Archive, Command: String;
+var Code: Integer; Folder, Archive, Args: String;
 begin
   Result := Staged;
   if Staged then Exit;
@@ -87,13 +87,13 @@ begin
   Archive := ExpandConstant('{tmp}\SpotLabs-payload.zip');
   Folder := ExpandConstant('{tmp}\SpotLabs-payload');
   if not ForceDirectories(Folder) then Exit;
-  StringChangeEx(Archive, '''', '''''', True);
-  Command := '-NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath ''' +
-    Archive + ''' -DestinationPath ''';
-  StringChangeEx(Folder, '''', '''''', True);
-  Command := Command + Folder + ''' -Force -ErrorAction Stop"';
-  if Exec(PowerShell, Command, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-    Staged := FileExists(Folder + '\packaging\Install-SpotLabs.ps1');
+  Args := '-xf ' + AddQuotes(Archive) + ' -C ' + AddQuotes(Folder);
+  if Exec(ExpandConstant('{sys}\tar.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    Log('Payload extraction exit code: ' + IntToStr(Code));
+    if Code = 0 then
+      Staged := FileExists(Folder + '\packaging\Install-SpotLabs.ps1');
+  end else
+    Log('Windows tar.exe could not be launched.');
   Result := Staged;
 end;
 
@@ -223,11 +223,17 @@ begin
 end;
 
 function NextButtonClick(PageID: Integer): Boolean;
-var Code: Integer; Removal: String;
+var Code: Integer; Removal, Status: String;
 begin
   Result := True;
-  if PageID = CheckPage.ID then
-    Result := CheckPassed or (PreviewAvailable and PreviewConsent.Checked);
+  if PageID = CheckPage.ID then begin
+    if WizardSilent then begin
+      PreviewAvailable := False;
+      CheckPassed := InvokeManager('Check', Status);
+      Result := CheckPassed or (PreviewAvailable and PreviewRequested);
+    end else
+      Result := CheckPassed or (PreviewAvailable and PreviewConsent.Checked);
+  end;
   if (PageID = ExistingPage.ID) and (ExistingPage.SelectedValueIndex > 0) then begin
     Result := False;
     if ExistingPage.SelectedValueIndex = 1 then
