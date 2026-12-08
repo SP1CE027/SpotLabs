@@ -1,0 +1,106 @@
+"""Exercise the verified extractor update and persistent download queue."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'downloader' / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+
+
+def run(prior, fresh):
+    with tempfile.TemporaryDirectory(prefix='SpotLabs update fixtures ') as scratch:
+        root = Path(scratch)
+        os.environ['SPOTLABS_DOWNLOADER_DATA'] = str(root / 'runtime')
+        os.environ['SPOTLABS_DOWNLOADER_SAVES'] = str(root / 'generated library')
+        import dependencies as deps
+        import music
+
+        prepared = root / 'prepared'
+        prepared.mkdir()
+        deps.BIN.mkdir(parents=True)
+        old = deps.BIN / 'yt-dlp.exe'
+        shutil.copy2(prior, old)
+        for tool in ('deno.exe', 'ffmpeg.exe', 'ffprobe.exe'):
+            shutil.copy2(fresh / tool, deps.BIN / tool)
+        source = fresh / 'yt-dlp.exe'
+        old_sha = deps.file_digest(old)
+        new_sha = deps.file_digest(source)
+        assert old_sha != new_sha
+        assert deps.version(old) and deps.version(source)
+
+        def stage(checksum, version):
+            shutil.copy2(source, prepared / source.name)
+            (prepared / 'verified-tools.json').write_text(json.dumps({
+                source.name: {'sha256':checksum, 'version':version}
+            }), encoding='utf-8')
+
+        def broken():
+            raise RuntimeError('induced test verification error')
+
+        stage(new_sha, deps.version(source))
+        with patch.object(deps, 'check_extractor', broken):
+            try:
+                deps.install_prepared_windows_tools(prepared)
+            except RuntimeError as error:
+                assert str(error) == 'induced test verification error'
+            else:
+                raise AssertionError('Expected rollback when the staged runtime probe failed')
+        assert deps.file_digest(old) == old_sha and not deps.JOURNAL.exists()
+
+        try:
+            with deps.library_lock():
+                deps.install_prepared_windows_tools(prepared)
+        except RuntimeError as error:
+            assert 'already running' in str(error)
+        else:
+            raise AssertionError('Simultaneous maintenance was accepted')
+
+        result = deps.install_prepared_windows_tools(prepared)
+        assert result[source.name] == deps.version(source) and deps.file_digest(old) == new_sha
+        assert deps.LAST_UPDATE.is_file()
+        last = deps.LAST_UPDATE.read_bytes()
+        assert deps.install_prepared_windows_tools(prepared) == result
+        assert deps.LAST_UPDATE.read_bytes() == last
+
+        stage('0'*64, deps.version(source))
+        try:
+            deps.install_prepared_windows_tools(prepared)
+        except RuntimeError as error:
+            assert 'Verification failed' in str(error)
+        else:
+            raise AssertionError('The wrong executable checksum was accepted')
+        assert deps.file_digest(old) == new_sha
+
+        with deps.library_lock():
+            deps.rollback_dependency_update()
+        assert deps.file_digest(old) == old_sha and not deps.JOURNAL.exists()
+        assert not deps.dependencies_need_repair()
+
+        jobs = [('PLFirst','https://www.youtube.com/playlist?list=PLFirst'),
+                ('PLSecond','https://www.youtube.com/playlist?list=PLSecond')]
+        stop, cancel = threading.Event(), threading.Event()
+
+        def interrupt(*_args, **_kwargs):
+            stop.set()
+            cancel.set()
+            return 'paused'
+
+        with patch.object(music, 'process_playlist', interrupt):
+            music.run_queue(None, jobs, 'download', {}, stop, durable=True, cancel=cancel)
+        assert music.saved_queue() == jobs[1:]
+        print('Extractor upgrade, idempotency, hash rejection, concurrent lock, rollback and retained queue passed.')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('prior', type=Path)
+    parser.add_argument('runtime_bin', type=Path)
+    args = parser.parse_args()
+    run(args.prior.resolve(), args.runtime_bin.resolve())

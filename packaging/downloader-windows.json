@@ -8,8 +8,9 @@
     "sha256": "edd96f50c5907a9539d8e5bba7245f62c9f520aef333d13392a79a4f70aca719"
   },
   "ytDlp": {
-    "url": "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.06.003813/yt-dlp.exe",
-    "sha256": "9db0ba46560d444d555a1629752d2e9cd7316ce2ffe4bf074595c23b46f640f1"
+    "url": "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.07.232651/yt-dlp.exe",
+    "sha256": "af63e62847bf2dc26dd840709f5955f894d733b66f8e3a6f8ef45d61e848395b",
+    "version": "2026.12.07.232651"
   },
   "deno": {
     "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip",

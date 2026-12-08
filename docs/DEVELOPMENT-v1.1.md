@@ -31,6 +31,16 @@ The Windows preview uses stock Spotify on unrecognized versions. The setup manag
 
 The downloader uses authorized public access by default. Firefox profile selection and consent stay local. Live authenticated downloads and subscription-dependent formats need manual verification with authorized fixture content.
 
+## Downloader executable maintenance
+
+The Windows build pins yt-dlp 2026.12.07.232651. Setup verifies the archive digest and executable version, acquires the downloader's shared maintenance lock, and replaces tools as a transaction. A failed version or extractor check restores the original executables. The Downloads page can show the installed versions and restore a prior verified update.
+
+To refresh only the extractor without reinstalling Spotify or SpotLabs, run:
+
+    ./packaging/Update-Downloader.ps1 -Scope Installed
+
+Use -Scope Standalone and -StandaloneRoot with the folder containing an existing standalone downloader. The update keeps the queue database, user settings, and downloaded audio. Close active download jobs before running it.
+
 ## Quarterly compatibility maintenance
 
 1. Identify the current signed Spotify Win32 build and trusted native Linux packages. Pin the exact artifacts and their integrity information where upstream distribution supports that.

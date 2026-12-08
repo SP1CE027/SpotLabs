@@ -40,8 +40,16 @@ try {
     $savedHash = (Get-FileHash -LiteralPath (Join-Path $apps 'xpui.spa')).Hash
     $runtime = Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi'
     $cache = (New-Item -ItemType Directory -Force -Path (Join-Path $runtime 'downloads/downloader')).FullName
-    foreach ($archive in 'python-3.14.10-embed-amd64.zip','mutagen-1.47.0-py3-none-any.whl','yt-dlp.exe','deno-x86_64-pc-windows-msvc.zip') {
-        Copy-Item -LiteralPath (Join-Path $DownloaderArchiveCache $archive) -Destination $cache
+    $pins = Get-Content -LiteralPath (Join-Path $payload 'packaging/downloader-windows.json') -Raw | ConvertFrom-Json
+    foreach ($item in $pins.PSObject.Properties) {
+        $pin = $item.Value
+        $name = Split-Path ([Uri]$pin.url).AbsolutePath -Leaf
+        $filename = $pin.sha256.Substring(0, 12) + '-' + $name
+        $cleanCopy = Join-Path $DownloaderArchiveCache $filename
+        if (!(Test-Path -LiteralPath $cleanCopy)) { $cleanCopy = Join-Path $DownloaderArchiveCache $name }
+        if (Test-Path -LiteralPath $cleanCopy) {
+            Copy-Item -LiteralPath $cleanCopy -Destination (Join-Path $cache $filename)
+        }
     }
     $components = Get-Content -LiteralPath (Join-Path $payload 'dependencies.json') -Raw | ConvertFrom-Json
     foreach ($component in 'spicetify','mpv','ffmpeg') {

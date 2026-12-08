@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from dependencies import ROOT, STATE, TOOLS, WINDOWS, ensure_dependencies, library_lock, tool, version, write_json
+from dependencies import LAST_UPDATE, ROOT, STATE, TOOLS, WINDOWS, ensure_dependencies, library_lock, rollback_dependency_update, tool, version, write_json
 from engine import Failure, catalog, firefox_profiles, parse_playlist, read_cookie_status
 from library import Library, SETTINGS, SessionLog, load_settings
 from music import QUEUE, SAVES, repair_artwork, run_queue, saved_queue
@@ -80,7 +80,7 @@ def run_operation(library, request, stop, cancel):
         return profiles()
     if action == 'diagnostics':
         return {'tools': {name: version(tool(name)) for name in TOOLS},
-                'freeBytes': shutil.disk_usage(SAVES).free}
+                'freeBytes': shutil.disk_usage(SAVES).free, 'canRollback': WINDOWS and LAST_UPDATE.is_file()}
     if action == 'settings':
         return {key: settings[key] for key in ('workers', 'max_workers', 'fragments', 'reserve_mib', 'adaptive')}
     if action == 'save-settings':
@@ -105,7 +105,12 @@ def run_operation(library, request, stop, cancel):
         if not WINDOWS:
             raise Failure('dependency', 'Update these dependencies using your system package manager.')
         installed = ensure_dependencies(force=True, with_firefox=False)
-        return {name: item.get('version') for name, item in installed.items()}
+        return {'tools': {name: item.get('version') for name, item in installed.items()},
+                'canRollback': LAST_UPDATE.is_file()}
+    if action == 'rollback-update':
+        if not WINDOWS:
+            raise Failure('dependency', 'Restore system-managed dependencies with your package manager.')
+        return {'tools': rollback_dependency_update(), 'canRollback': LAST_UPDATE.is_file()}
     if action == 'open-logs':
         from music import open_local
         open_local(ROOT / 'logs')
@@ -151,7 +156,7 @@ def run_operation(library, request, stop, cancel):
     if action not in ('download', 'resume', 'retry', 'sync', 'upgrade'):
         raise Failure('input', 'Unknown downloader operation.')
     durable = action == 'download'
-    if not jobs and action == 'resume':
+    if not jobs and action == 'resume' and not request.get('playlist'):
         jobs = saved_queue()
         durable = bool(jobs)
     if not jobs and action != 'download':
@@ -161,9 +166,7 @@ def run_operation(library, request, stop, cancel):
     if not jobs:
         raise Failure('input', 'There is no playlist selected for this operation.')
     outcomes = run_queue(library, jobs, action, settings, stop, durable=durable,
-                         profile_resolver=use_profile, dashboard_factory=EventDashboard, event=emit)
-    if cancel.is_set() and durable:
-        write_json(QUEUE, [])
+                         profile_resolver=use_profile, dashboard_factory=EventDashboard, event=emit, cancel=cancel)
     return library_state(library) | {'outcomes': outcomes, 'paused': stop.is_set(), 'cancelled': cancel.is_set()}
 
 

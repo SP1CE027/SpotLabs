@@ -33,7 +33,7 @@ foreach ($folder in 'client','docs','licenses') {
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Preview.ps1') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Preview.ps1','Update-Downloader.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'

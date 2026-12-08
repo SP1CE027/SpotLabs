@@ -560,6 +560,12 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists}) {
 
 function DownloadCentre({bridge, connected}) {
   const [job, setJob] = useState(null);
+  const [tools, setTools] = useState(null);
+  const [diskFree, setDiskFree] = useState(null);
+  const [canRollback, setCanRollback] = useState(false);
+  function acceptJob(next) {
+    setJob(previous => previous?.session === next.session && previous.revision > next.revision ? previous : next);
+  }
   const [urls, setUrls] = useState("");
   const [error, setError] = useState("");
   const [profiles, setProfiles] = useState([]);
@@ -576,15 +582,17 @@ function DownloadCentre({bridge, connected}) {
     let closed = false;
     let timer;
     async function refresh() {
+      let delay = 2200;
       try {
         if (!document.hidden) {
           const next = await bridge.readDownloads();
-          if (!closed) setJob(next);
+          if (!closed) acceptJob(next);
+          if (next.running) delay = 750;
         }
       } catch (issue) {
         if (!closed) setError(issue.message);
       } finally {
-        if (!closed) timer = setTimeout(refresh, document.hidden ? 4000 : 800);
+        if (!closed) timer = setTimeout(refresh, document.hidden ? 4000 : delay);
       }
     }
     refresh();
@@ -599,6 +607,11 @@ function DownloadCentre({bridge, connected}) {
     if (job.action === "profiles") setProfiles(terminal.data);
     if (job.action === "settings") setSettings(terminal.data);
     if (terminal.data?.playlists) setLibrary(terminal.data);
+    if (terminal.data?.tools) {
+      setTools(previous => ({...previous,...terminal.data.tools}));
+      if (terminal.data.freeBytes !== undefined) setDiskFree(terminal.data.freeBytes);
+      setCanRollback(Boolean(terminal.data.canRollback));
+    }
   }, [job?.id, job?.running, job?.action]);
 
   const busy = !connected || !job?.available || job.running || submitting;
@@ -607,7 +620,7 @@ function DownloadCentre({bridge, connected}) {
     setSubmitting(true);
     setError("");
     try {
-      setJob(await bridge.downloadAction({action, profile:profile || undefined, browserConsent:consent, ...extra}));
+      acceptJob(await bridge.downloadAction({action, profile:profile || undefined, browserConsent:consent, ...extra}));
     } catch (issue) {
       setError(issue.message);
     } finally {
@@ -618,7 +631,7 @@ function DownloadCentre({bridge, connected}) {
     control(text, () => dispatch(action, extra), {className:"lh-chip", disabled:busy || unavailable});
   const pauseable = ["download","resume","retry","sync","upgrade","verify","repair-artwork","preview","auth"].includes(job?.action);
   const preview = job?.action === "preview" && terminal?.event === "result" ? terminal.data : null;
-  const diagnostics = job?.action === "diagnostics" && terminal?.event === "result" ? terminal.data : null;
+
 
   return h("section", {className:"lh-section lh-management"},
     h("h1", null, "Downloads"),
@@ -639,7 +652,8 @@ function DownloadCentre({bridge, connected}) {
         button("Verify files", "verify"),
         button("Repair artwork", "repair-artwork"),
         button("Check dependency versions", "diagnostics"),
-        control("Update dependencies", () => setPendingAction("update"), {className:"lh-chip", disabled:busy}),
+        control("Update downloader tools", () => setPendingAction("update"), {className:"lh-chip", disabled:busy}),
+        canRollback && control("Restore previous tools", () => setPendingAction("rollback-update"), {className:"lh-chip", disabled:busy}),
         control("Clear saved queue", () => setPendingAction("clear-queue"), {className:"lh-chip", disabled:busy})),
       library && h("label", null, "Tracked playlist", h("select", {value:selected, onChange:event=>setSelected(event.target.value)},
         h("option",{value:""},"All tracked playlists"), ...library.playlists.map(item =>
@@ -649,11 +663,15 @@ function DownloadCentre({bridge, connected}) {
         button("Sync playlist", "sync", false, {playlist:selected || undefined}),
         button("Check quality upgrades", "upgrade", false, {playlist:selected || undefined})),
       library && h("p", null, "Saved queue · "+library.queued),
-      diagnostics && h("ul", null, ...Object.entries(diagnostics.tools).map(([name,version]) =>
+      tools && h("ul", null, ...Object.entries(tools).map(([name,version]) =>
         h("li", {key:name}, name + " · " + (version || "Unavailable"))),
-        h("li", null, (diagnostics.freeBytes / 1073741824).toFixed(1) + " GiB free"))),
+        diskFree !== null && h("li", null, (diskFree / 1073741824).toFixed(1) + " GiB free"))),
     pendingAction && h("div", {role:"group", "aria-label":"Confirm download maintenance"},
-      h("p", null, pendingAction === "update" ? "Check official releases and install verified dependency updates?" : "Clear the saved queue? Completed audio files will be kept."),
+      h("p", null, ({
+        update:"Check official releases and install verified downloader tools?",
+        "rollback-update":"Restore the previous verified downloader tools?",
+        "clear-queue":"Clear the saved queue? Completed audio files will be kept."
+      })[pendingAction]),
       control("Confirm", () => { dispatch(pendingAction); setPendingAction(null); }, {className:"lh-chip", disabled:busy}),
       control("Back", () => setPendingAction(null), {className:"lh-chip"})),
     h("details", null, h("summary", null, "Firefox authentication"),
@@ -684,7 +702,7 @@ function DownloadCentre({bridge, connected}) {
         terminal?.data?.paused ? "Paused" : terminal?.event === "result" ? "Operation finished" : "")),
     job?.running && pauseable && h("div", {className:"lh-tabs"},
       control("Pause",()=>dispatch("pause"),{className:"lh-chip",disabled:submitting}),
-      control("Cancel",()=>dispatch("cancel"),{className:"lh-chip",disabled:submitting})),
+      control("Cancel current operation",()=>dispatch("cancel"),{className:"lh-chip",disabled:submitting})),
     progress && h("section", {className:"lh-download-progress"},
       h("h2", null, progress.title),
       h("p", null, progress.verified + " verified · " + progress.pending + " pending · " + progress.failed + " failed"),

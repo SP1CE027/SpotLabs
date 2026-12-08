@@ -14,7 +14,7 @@
 | godbus/dbus v5.2.4 | Linux MPRIS transport | BSD-2-Clause, [source and license](https://github.com/godbus/dbus/tree/v5.2.4). |
 | Python 3.14.10 | Downloader runtime | PSF license, [release](https://www.python.org/downloads/release/python-31410/), [license](https://docs.python.org/3.14/license.html). |
 | Mutagen 1.47.0 | Downloader audio metadata | GPL-2.0-or-later, [source and license](https://github.com/quodlibet/mutagen/tree/release-1.47.0). |
-| yt-dlp | Downloader extraction | [Upstream licensing, including executable dependencies](https://github.com/yt-dlp/yt-dlp#licensing). |
+| yt-dlp 2026.12.07.232651 | Downloader extraction | [Upstream licensing, including executable dependencies](https://github.com/yt-dlp/yt-dlp#licensing). |
 | Deno 2.9.8 | Downloader JavaScript runtime | MIT and third-party notices, [source and license](https://github.com/denoland/deno/tree/v2.9.8). |
 | aria2 | Optional standalone downloader transfer tool | GPL-2.0-or-later, [source and license](https://github.com/aria2/aria2). |
 

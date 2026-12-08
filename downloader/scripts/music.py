@@ -37,7 +37,7 @@ def saved_queue():
     return [parse_playlist(value) for value in values]
 
 
-def run_queue(library, jobs, mode, settings, stop, durable=False, **workflow_options):
+def run_queue(library, jobs, mode, settings, stop, durable=False, cancel=None, **workflow_options):
     unique = dict(jobs)
     if durable:
         unique.update({pid: url for pid, url in saved_queue() if pid not in unique})
@@ -48,10 +48,10 @@ def run_queue(library, jobs, mode, settings, stop, durable=False, **workflow_opt
             break
         outcome = process_playlist(library, pid, url, mode, settings, stop, (index, len(unique)), **workflow_options)
         outcomes.append(outcome)
+        if durable and (outcome != 'paused' and not stop.is_set() or cancel and cancel.is_set()):
+            write_json(QUEUE, list(unique.values())[index:])
         if outcome == 'paused' or stop.is_set():
             break
-        if durable:
-            write_json(QUEUE, list(unique.values())[index:])
     return outcomes
 
 

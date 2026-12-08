@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,6 +35,8 @@ type downloadEvent struct {
 }
 
 type downloadStatus struct {
+	Session   string          `json:"session"`
+	Revision  uint64          `json:"revision"`
 	Available bool            `json:"available"`
 	Running   bool            `json:"running"`
 	Action    string          `json:"action,omitempty"`
@@ -49,7 +52,7 @@ type downloader struct {
 }
 
 func newDownloader(config downloaderConfig) *downloader {
-	d := &downloader{config: config}
+	d := &downloader{config: config, state: downloadStatus{Session: rand.Text()}}
 	for _, path := range []string{config.Python, config.Worker, config.Data, config.Saves} {
 		if !filepath.IsAbs(path) {
 			return d
@@ -95,7 +98,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 		return err
 	case "download", "resume", "retry", "sync", "upgrade", "verify", "repair-artwork",
 		"preview", "status", "profiles", "auth", "open-logs", "open-destination",
-		"update", "diagnostics", "settings", "save-settings", "clear-queue":
+		"update", "rollback-update", "diagnostics", "settings", "save-settings", "clear-queue":
 	default:
 		return errors.New("unknown downloader operation")
 	}
@@ -128,6 +131,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 	d.control = input
 	d.state.Running, d.state.Action, d.state.Events = true, request.Action, nil
 	d.state.ID++
+	d.state.Revision++
 	go func() {
 		defer cancel()
 		failed := json.NewEncoder(input).Encode(request) != nil
@@ -158,6 +162,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 					d.state.Events = d.state.Events[1:]
 				}
 			}
+			d.state.Revision++
 			d.mu.Unlock()
 		}
 		if scanner.Err() != nil {
@@ -171,6 +176,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 				"{\"message\":\"The download worker disconnected. Saved work can be resumed.\"}")})
 		}
 		d.state.Running, d.control = false, nil
+		d.state.Revision++
 	}()
 	return nil
 }

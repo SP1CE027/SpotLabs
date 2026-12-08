@@ -36,6 +36,7 @@ STATE = ROOT / 'state'
 LOG = ROOT / 'logs' / 'updates.log'
 CACHE = ROOT / 'cache' / 'releases'
 JOURNAL = STATE / 'dependency-update.json'
+LAST_UPDATE = STATE / 'dependency-rollback.json'
 VERSIONS = STATE / 'dependencies.json'
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOOLS = {
@@ -95,7 +96,8 @@ def fetch(url, target=None):
     if target is not None:
         curl = Path(os.environ['SystemRoot']) / 'System32' / 'curl.exe'
         subprocess.run([str(curl), '--fail', '--silent', '--show-error', '--location', '--retry', '2',
-                        '--connect-timeout', '15', '--max-time', '210', '--output', str(target), url],
+                        '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15',
+                        '--max-time', '210', '--output', str(target), url],
                        check=True, timeout=460, creationflags=CREATE_FLAGS)
         return None
     request = urllib.request.Request(url, headers={'User-Agent': 'MusicDownloader/1.0'})
@@ -285,7 +287,12 @@ def recover_update():
     if not JOURNAL.is_file():
         return
     journal = json.loads(JOURNAL.read_text(encoding='utf-8'))
-    backup = ROOT / 'backups' / Path(journal['backup']).name
+    backup_name = journal.get('backup', '')
+    if not re.fullmatch(r'dependencies-[0-9-]+', backup_name):
+        raise RuntimeError('Invalid dependency backup name.')
+    backup = ROOT / 'backups' / backup_name
+    if not backup.is_dir() or backup.is_symlink() or backup.is_junction():
+        raise RuntimeError('The dependency backup directory is invalid.')
     for name, present in journal['binaries'].items():
         if name not in TOOLS:
             raise RuntimeError('Invalid dependency recovery record.')
@@ -299,6 +306,11 @@ def recover_update():
         write_json(VERSIONS, json.loads((backup / VERSIONS.name).read_text(encoding='utf-8')))
     else:
         VERSIONS.unlink(missing_ok=True)
+    if journal.get('restore_last_update'):
+        if (backup / LAST_UPDATE.name).is_file():
+            write_json(LAST_UPDATE, json.loads((backup / LAST_UPDATE.name).read_text(encoding='utf-8')))
+        else:
+            LAST_UPDATE.unlink(missing_ok=True)
     JOURNAL.unlink()
     log('Restored the prior dependency versions.')
 
@@ -337,6 +349,123 @@ def install_firefox():
     log('Installed Mozilla Firefox using its Windows Package Manager distribution.')
 
 
+def commit_dependency_update(staging, installed, records):
+    """Replace verified executables with the library lock held by the caller."""
+    if not records:
+        return
+    backup = ROOT / 'backups' / f'dependencies-{datetime.now():%Y%m%d-%H%M%S-%f}'
+    backup.mkdir()
+    prior = {}
+    for name in records:
+        prior[name] = (BIN / name).is_file()
+        if prior[name]:
+            shutil.copy2(BIN / name, backup / name)
+    if VERSIONS.is_file():
+        shutil.copy2(VERSIONS, backup / VERSIONS.name)
+    if LAST_UPDATE.is_file():
+        shutil.copy2(LAST_UPDATE, backup / LAST_UPDATE.name)
+    old_hashes = {name: file_digest(backup / name) for name, present in prior.items() if present}
+    write_json(JOURNAL, {'backup': backup.name, 'binaries': prior, 'restore_last_update': True})
+    try:
+        for name in records:
+            (staging / name).replace(BIN / name)
+            if version(BIN / name) != records[name]['version']:
+                raise RuntimeError(f'{name} failed its installed version check.')
+            records[name]['fingerprint'] = fingerprint(BIN / name)
+        check_extractor()
+        installed.update(records)
+        write_json(VERSIONS, installed)
+        if all(prior.values()):
+            write_json(LAST_UPDATE, {'backup': backup.name, 'previous': old_hashes,
+                                     'current': {name: record['binary_sha256'] for name, record in records.items()}})
+        else:
+            LAST_UPDATE.unlink(missing_ok=True)
+        JOURNAL.unlink()
+    except BaseException:
+        recover_update()
+        raise
+    for name, record in records.items():
+        log(f'{name}: {record["version"]} ({record["verification"]})')
+    for old in sorted((ROOT / 'backups').glob('dependencies-*'), reverse=True)[3:]:
+        if not old.is_symlink() and not old.is_junction() and old.resolve().parent == (ROOT / 'backups').resolve():
+            shutil.rmtree(old)
+
+
+def rollback_dependency_update():
+    """Undo the last full replacement. Call this with the library lock held."""
+    recover_update()
+    if not LAST_UPDATE.is_file():
+        raise RuntimeError('There is no verified previous downloader update to restore.')
+    record = json.loads(LAST_UPDATE.read_text(encoding='utf-8'))
+    old = record.get('previous')
+    current = record.get('current')
+    name = record.get('backup', '')
+    if (not isinstance(old, dict) or not old or not isinstance(current, dict) or old.keys() != current.keys()
+            or old.keys() - TOOLS.keys() or not re.fullmatch(r'dependencies-[0-9-]+', name)):
+        raise RuntimeError('The downloader rollback record is invalid.')
+    backup = ROOT / 'backups' / name
+    if not backup.is_dir() or backup.is_symlink() or backup.is_junction():
+        raise RuntimeError('The prior downloader tools could not be found.')
+    # Verify both sides before writing the rollback transaction.
+    for tool_name in old:
+        if file_digest(backup / tool_name) != old[tool_name] or file_digest(BIN / tool_name) != current[tool_name]:
+            raise RuntimeError('The installed or backup tools changed since the last update.')
+
+    installed = json.loads(VERSIONS.read_text(encoding='utf-8')) if VERSIONS.is_file() else {}
+    updates = {}
+    with tempfile.TemporaryDirectory(prefix='restore-tools-', dir=ROOT / 'temp') as folder:
+        staging = Path(folder)
+        for tool_name in old:
+            staged = staging / tool_name
+            shutil.copy2(backup / tool_name, staged)
+            found = version(staged)
+            if not found:
+                raise RuntimeError(f'The previous {tool_name} could not run.')
+            updates[tool_name] = {'version': found, 'release_key': old[tool_name],
+                                  'binary_sha256': old[tool_name], 'verification': 'verified backup SHA-256'}
+        commit_dependency_update(staging, installed, updates)
+    return {tool_name: item['version'] for tool_name, item in updates.items()}
+
+
+def install_prepared_windows_tools(prepared):
+    if not WINDOWS:
+        raise RuntimeError('Prepared Windows executables cannot be installed on this platform.')
+    allowed = ('yt-dlp.exe', 'deno.exe', 'ffmpeg.exe', 'ffprobe.exe')
+    manifest = json.loads((prepared / 'verified-tools.json').read_text(encoding='utf-8-sig'))
+    if not isinstance(manifest, dict) or not manifest or manifest.keys() - set(allowed):
+        raise RuntimeError('Unexpected package manifest.')
+    for name in ('temp', 'logs', 'backups', 'bin'):
+        (ROOT / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    with library_lock(), tempfile.TemporaryDirectory(prefix='pinned-', dir=ROOT / 'temp') as folder:
+        recover_update()
+        staging = Path(folder)
+        installed = json.loads(VERSIONS.read_text(encoding='utf-8')) if VERSIONS.is_file() else {}
+        records = {}
+        for name, pin in manifest.items():
+            archive = prepared / name
+            expected = pin.get('sha256', '')
+            if not re.fullmatch(r'[0-9a-f]{64}', expected) or file_digest(archive) != expected:
+                raise RuntimeError(f'Verification failed for prepared {name}.')
+            target = BIN / name
+            previous = installed.get(name, {})
+            if (target.is_file() and file_digest(target) == expected and previous.get('release_key') == expected
+                    and previous.get('binary_sha256') == expected):
+                continue
+            staged = staging / name
+            shutil.copy2(archive, staged)
+            actual_version = version(staged)
+            if not actual_version or (pin.get('version') and actual_version != pin['version']):
+                raise RuntimeError(f'The installed version of {name} did not match its pin.')
+            records[name] = {
+                'version': actual_version, 'tag': pin.get('version', ''),
+                'release_key': expected, 'binary_sha256': expected,
+                'verification': 'SpotLabs package SHA-256',
+            }
+        commit_dependency_update(staging, installed, records)
+        return {name: item['version'] for name, item in installed.items() if name in allowed}
+
+
 def ensure_dependencies(force=False, bootstrap=False, with_firefox=True):
     if not WINDOWS:
         if dependencies_need_repair():
@@ -360,35 +489,7 @@ def ensure_dependencies(force=False, bootstrap=False, with_firefox=True):
                     records.update(result)
             if runtime_future:
                 runtime_future.result()
-        if records:
-            backup = ROOT / 'backups' / f'dependencies-{datetime.now():%Y%m%d-%H%M%S-%f}'
-            backup.mkdir()
-            prior = {}
-            for name in records:
-                prior[name] = (BIN / name).is_file()
-                if prior[name]:
-                    shutil.copy2(BIN / name, backup / name)
-            if VERSIONS.is_file():
-                shutil.copy2(VERSIONS, backup / VERSIONS.name)
-            write_json(JOURNAL, {'backup': backup.name, 'binaries': prior})
-            try:
-                for name in records:
-                    (staging / name).replace(BIN / name)
-                    if version(BIN / name) != records[name]['version']:
-                        raise RuntimeError(f'{name} failed its installed version check.')
-                    records[name]['fingerprint'] = fingerprint(BIN / name)
-                check_extractor()
-                installed.update(records)
-                write_json(VERSIONS, installed)
-                JOURNAL.unlink()
-            except BaseException:
-                recover_update()
-                raise
-            for name, record in records.items():
-                log(f'{name}: {record["version"]} ({record["verification"]})')
-            for old in sorted((ROOT / 'backups').glob('dependencies-*'), reverse=True)[3:]:
-                if not old.is_symlink() and not old.is_junction() and old.resolve().parent == (ROOT / 'backups').resolve():
-                    shutil.rmtree(old)
+        commit_dependency_update(staging, installed, records)
         for name in TOOLS:
             if name not in installed and (BIN / name).is_file():
                 installed[name] = {'version': version(BIN / name), 'verification': 'existing executable',
@@ -404,11 +505,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--update', action='store_true')
     parser.add_argument('--bootstrap', action='store_true')
+    parser.add_argument('--install-prepared', type=Path)
     options = parser.parse_args()
     try:
-        with library_lock():
-            for name, record in ensure_dependencies(options.update, options.bootstrap).items():
-                print(f'{name}  {record["version"]}')
+        if options.install_prepared:
+            print(json.dumps(install_prepared_windows_tools(options.install_prepared.resolve())))
+        else:
+            with library_lock():
+                for name, record in ensure_dependencies(options.update, options.bootstrap).items():
+                    print(f'{name}  {record["version"]}')
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, StopIteration, KeyError) as error:
-        log(f'Dependency maintenance failed: {error}')
-        raise SystemExit(f'Dependency maintenance failed: {error}') from None
+        parser.exit(1, f'Dependency maintenance failed: {error}\n')
