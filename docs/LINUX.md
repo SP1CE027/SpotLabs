@@ -2,20 +2,33 @@
 
 The x64 tarball contains the native audio backend, shared Python downloader and a private desktop integration for the exact pinned Spotify vendor package. The installer and launcher run as a regular desktop user. The Linux desktop remains a preview while the compatibility manifest has no stable approved packages.
 
+## One-entry CLI setup
+
+From the extracted directory, run the coordinated setup as your regular desktop user:
+
+```sh
+sh ./install-backend.sh setup
+```
+
+It supports x86-64 Debian 12 or later, Ubuntu 24.04 or later, Arch Linux and CachyOS. It lists the system packages, asks for explicit confirmation before using `sudo` with APT or pacman, installs the backend and downloader environment, installs Deno only if needed from its official release with SHA-256 verification, and checks the authenticated local audio backend. It then separately asks whether to attach the checksum-pinned Spotify preview to a private profile. Use `--without-spotify` to finish backend setup without attaching Spotify. The `--music` and `--downloads` options accept absolute paths. `--yes` confirms both the native package installation and the optional private Spotify attachment.
+
+There is no approved stable Linux Spotify package in `compatibility.json`; the optional attachment is an explicit preview. Fedora, Flatpak, and non-x86-64 setup are not supported by this entry point.
+
 ## Install the backend
 
 The package needs Linux x86-64, Python 3.11 or newer with `venv`, the distribution's Mutagen package, FFmpeg and FFprobe, and the system `libmpv.so.2` library. Online downloads also need a compatible `yt-dlp` build with its EJS component and Deno on `PATH`. FFmpeg, libmpv, and the Python dependencies remain under the system package manager. SpotLabs creates a dedicated Python environment that uses the distribution's Mutagen package and ignores per-user Python imports when starting its worker.
 
-The dependency package names used in the Debian 13 smoke environment were `ffmpeg`, `libmpv2`, `python3-mutagen`, and `python3-venv`. `xdg-user-dirs` provides the user's configured music directory. `dbus-daemon` provides a private session bus for smoke tests. These names need checking before applying them to other distributions.
+The setup entry point uses `python3`, `python3-venv`, `python3-mutagen`, `ffmpeg`, `mpv`, `yt-dlp`, `aria2`, and `libarchive-tools` on supported APT systems. `xdg-user-dirs` provides the user's configured music directory. `dbus-daemon` provides a private session bus for smoke tests.
 
-For Arch and CachyOS, install `ffmpeg`, `mpv`, `python`, `python-mutagen`, `libarchive` and `xdg-utils` through the system package manager. The package uses Arch's `libmpv.so.2`, Python venv and `bsdtar` to extract the official Spotify vendor archive into a private XDG directory. Control Centre launches maintenance in an installed terminal such as Konsole, GNOME Terminal, Xfce Terminal, Kitty or xterm. [Arch mpv file list](https://archlinux.org/packages/extra/x86_64/mpv/files/) · [Arch python-mutagen](https://archlinux.org/packages/extra/any/python-mutagen/)
+For Arch and CachyOS, setup uses `python`, `python-mutagen`, `ffmpeg`, `mpv`, `yt-dlp`, `aria2`, and `libarchive` through pacman. The package uses Arch's `libmpv.so.2`, Python venv and `bsdtar` to extract the official Spotify vendor archive into a private XDG directory. Control Centre launches maintenance in an installed terminal such as Konsole, GNOME Terminal, Xfce Terminal, Kitty or xterm. [Arch mpv file list](https://archlinux.org/packages/extra/x86_64/mpv/files/) · [Arch python-mutagen](https://archlinux.org/packages/extra/any/python-mutagen/)
 
 ```sh
 tar -xzf SpotLabs-v26.12.8-linux-x64.tar.gz
-sh ./install-backend.sh check
-sh ./install-backend.sh install --music "$HOME/Music/Spotify" --downloads "$HOME/Music/SpotLabs Downloads"
+sh ./install-backend.sh setup --music "$HOME/Music/Spotify" --downloads "$HOME/Music/SpotLabs Downloads"
 "${XDG_DATA_HOME:-$HOME/.local/share}/spotlabs/run-backend.sh"
 ```
+
+For backend-only use, run `sh ./install-backend.sh setup --without-spotify`. The lower-level `check`, `install`, `repair`, `rollback`, and `remove` commands remain available for maintenance.
 
 The folder options are optional. Reinstall preserves the saved folders and authenticated loopback configuration unless you specify new folders. The installer rejects backend changes while a playback backend is running. It retains the previously active package for rollback, including when you repair the current build again.
 

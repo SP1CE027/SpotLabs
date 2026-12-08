@@ -109,7 +109,8 @@ def release_files():
         Path('spotlabs-backend'): backend,
         **{Path(name): PAYLOAD / name for name in
            ('compatibility.json', 'dependencies.json', 'build-info.json', 'appearance.json', 'manage-spotify.py', 'manage-arch.py',
-            'manage-backend.py', 'run-backend.sh', 'spotlabs-desktop.py', 'update-spotlabs.py', 'desktop-maintenance.py')},
+            'manage-backend.py', 'run-backend.sh', 'spotlabs-desktop.py', 'update-spotlabs.py', 'desktop-maintenance.py',
+            'extension-conflicts.py', 'extension-conflicts-catalog.json', 'setup-linux.py')},
         **{path.relative_to(PAYLOAD): path for path in (PAYLOAD / 'client').iterdir() if path.is_file()},
         **{path.relative_to(PAYLOAD): path for path in scripts.rglob('*.py')},
     }

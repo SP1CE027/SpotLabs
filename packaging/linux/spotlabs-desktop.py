@@ -124,6 +124,60 @@ def settings():
     return value
 
 
+def reconcile_extensions(config, report_stage, backup_root):
+    if STATE.is_symlink():
+        raise RuntimeError('The SpotLabs extension report directory was redirected.')
+    STATE.mkdir(parents=True, exist_ok=True)
+    if backup_root.is_symlink():
+        raise RuntimeError('The SpotLabs extension backup directory was redirected.')
+    backup_root.mkdir(parents=True, exist_ok=True)
+    current_report = STATE / 'extension-conflicts.json'
+    if current_report.is_symlink():
+        raise RuntimeError('The SpotLabs extension report was redirected.')
+    if current_report.is_file():
+        if current_report.stat().st_size > 1024 * 1024:
+            raise RuntimeError('The previous extension report is oversized.')
+        shutil.copyfile(current_report, report_stage)
+    run('/usr/bin/python3', '-I', '-B', PAYLOAD / 'extension-conflicts.py', 'reconcile',
+        '--config', config / 'config-xpui.ini', '--profile-root', config,
+        '--backup-root', backup_root, '--report', report_stage,
+        '--catalog', PAYLOAD / 'extension-conflicts-catalog.json')
+
+
+def publish_extension_report(report_stage):
+    data = report_stage.read_bytes()
+    if len(data) > 1024 * 1024:
+        raise RuntimeError('The extension compatibility report is oversized.')
+    report = json.loads(data)
+    if report.get('schemaVersion') != 1 or not isinstance(report.get('items'), list):
+        raise RuntimeError('The extension compatibility report failed validation.')
+    target = STATE / 'extension-conflicts.json'
+    if target.is_symlink():
+        raise RuntimeError('The SpotLabs extension report was redirected.')
+    with tempfile.TemporaryDirectory(prefix='.extension-report-', dir=STATE) as folder:
+        pending = Path(folder) / target.name
+        pending.write_bytes(data)
+        pending.replace(target)
+
+
+def linux_package_manager():
+    values = {}
+    try:
+        for line in Path('/etc/os-release').read_text(encoding='utf-8').splitlines():
+            key, separator, value = line.partition('=')
+            if separator and key in ('ID', 'ID_LIKE'):
+                values[key] = value.strip().strip('"\'')
+    except OSError:
+        return ''
+    family = {values.get('ID', '').casefold(),
+              *(item.casefold() for item in values.get('ID_LIKE', '').split())}
+    if family & {'arch', 'cachyos', 'manjaro', 'endeavouros', 'garuda'} and Path('/usr/bin/pacman').is_file():
+        return 'pacman'
+    if Path('/usr/bin/apt-get').is_file() and Path('/usr/bin/dpkg-query').is_file():
+        return 'apt'
+    return ''
+
+
 def configure_client(config, policy, version, connection):
     client = PAYLOAD / 'client'
     app = config / 'CustomApps/local-hifi'
@@ -135,6 +189,7 @@ def configure_client(config, policy, version, connection):
     metadata = {'release': policy['release'], 'preview': version not in policy['linuxApproved'],
                 'build': revision[:12], 'marketplace': policy['marketplace'],
                 'platform': 'Linux x64', 'spotify': version, 'spotifyType': 'Private vendor package',
+                'linuxPackageManager': linux_package_manager(),
                 'spotifySupport': 'Exact SpotLabs Linux preview' if version not in policy['linuxApproved'] else 'Approved host',
                 'approvedSpotify': ', '.join(policy['linuxApproved']), 'spicetify': policy['spicetify']}
     boot = (client / 'boot.js').read_text().replace('__BRIDGE_PORT__', str(connection['Port'])).replace('__BRIDGE_TOKEN__', connection['Token'])
@@ -233,12 +288,15 @@ def attach(args, apt, policy):
                 if appearance == 'starrynight':
                     run(binary, 'config', 'current_theme', 'SpotLabs-StarryNight', 'color_scheme', 'Base',
                         'inject_css', '1', 'replace_colors', '1', 'inject_theme_js', '1', **options)
+                conflict_report = tools / 'extension-conflicts-report.json'
+                reconcile_extensions(config, conflict_report, STATE / 'extension-conflict-backups')
                 run(binary, '-n', 'backup', 'apply', timeout=360, **options)
             for app in ('local-hifi', 'marketplace'):
                 if not (slot / f'spotify/Apps/xpui/spicetify-routes-{app}.js').is_file():
                     raise RuntimeError(f'Spicetify did not register {app}.')
             (slot / 'integration.json').write_text(json.dumps({'release': policy['release'], 'spotify': version,
                                                                'port': connection['Port'], 'appearance': appearance}))
+            publish_extension_report(conflict_report)
             write_entry()
             link = tools / 'current'
             link.symlink_to(name, target_is_directory=True)

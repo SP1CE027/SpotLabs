@@ -381,3 +381,24 @@ func defaultEndpoint() string {
 	}
 	return name[index:]
 }
+
+func activeAudioEndpoint(m *mpv, selected string) string {
+	if selected != "" && selected != "auto" {
+		// When libmpv is available, trust an explicit route only while Windows
+		// still enumerates it. A removed endpoint should resolve to the current
+		// default so the profile state can recover.
+		if m != nil {
+			for _, device := range m.devices() {
+				if strings.EqualFold(device.ID, selected) {
+					return selected
+				}
+			}
+		} else {
+			return selected
+		}
+	}
+	if endpoint := defaultEndpoint(); endpoint != "" {
+		return "wasapi/" + endpoint
+	}
+	return ""
+}

@@ -74,11 +74,11 @@ P30 remains partial. The native queue prefetches the next compatible ordered tra
 | Feature IDs | New evidence | Remaining work |
 | --- | --- | --- |
 | V06–V10, V13–V17, V32–V33 | The official Windows preview bootstrap passed the exact x64 version and Spotify AB signature check. Windows filesystem fixtures exercised successful replacement, failed validation and explicit rollback, preserving preferences and media. Linux validates native APT package names, versions, architectures and pinned SHA-256 digests. | A genuine older signed Windows installer for a real downgrade and Linux stable approval are still unavailable. |
-| V24–V31 | Debian 13 `apt-mark` reported the actual Spotify APT package held, then removed. SpotLabs detected a hold removed outside the manager and cleared its reinstated hold during package removal. | Windows signed-binary locking, Arch/CachyOS and Flatpak locks are unavailable. A native package-version change with an owned hold remains open. |
+| V24–V31 | The Windows Spotify update hold is reversible for the signed per-user install with the verified staging layout. The isolated ACL fixture denied new writes, overwrites and folder replacement, then verified sibling writes and unlock. Debian APT detects and removes only the SpotLabs-owned Spotify hold. Pacman reports existing `IgnorePkg` policy without editing the machine-wide pacman configuration. | Test the Windows hold against an actual offered Spotify update. On Arch/CachyOS, system-wide `IgnorePkg` changes remain administrator-managed; Spotify install/upgrade/rollback is available only for an exact approved signed package. Flatpak remains unsupported. |
 | V39–V40, V44–V48, V50–V54, LX42, IL20 | Go fixtures rejected altered signatures, wrong digests, missing keys, incompatible hosts and downgrades. The Windows CLI verified a signed EXE fixture and rejected its altered manifest. Windows recovery-journal fixtures passed. A signed Linux fixture installed an update using the packaged launcher, passed authenticated audio readiness, recovered from a later signed update with a failing health check, and rolled back manually. | A full Windows signed update through Inno Setup and production key provisioning remain open. Update installation and rollback run through maintenance commands. |
 | LX17–LX18, LX40, IL05–IL07, IL19 | The packaged Linux tool attached both routes to a verified private Spotify DEB on Debian, registered a desktop entry, opened the patched Spotify window with X11 under Xvfb, detached the entry, and left distribution Spotify files unchanged. | Signed-in mode switches, Marketplace theme behavior, Wayland, Arch/CachyOS, Flatpak and native distro packages remain open. |
 
-Control Centre now reads backend, library and downloader status and authenticated update history. Managed version changes and package rollback are still command-line operations. Downloader destination selection, additional downloader settings and several original feature-register rows remain incomplete. Track these separately from the [account-dependent and physical checklist](MANUAL-ACCEPTANCE.md).
+Control Centre now reads backend, library and downloader status and authenticated update history. Its maintenance and update buttons invoke the platform maintenance commands. Downloader destinations, downloader settings and all twelve registered downloader operations have graphical routes. Track signed-in provider behavior and physical desktop checks separately in the [manual acceptance checklist](MANUAL-ACCEPTANCE.md).
 
 ### Closure pass after `80363c6`
 
@@ -88,13 +88,43 @@ Control Centre now reads backend, library and downloader status and authenticate
 | Graphical maintenance | Control Centre dispatches a fixed set of actions to the native maintenance commands. Native confirmation is required for changes. Windows and Linux offer repair, updates, recovery, rollback, log access and index rebuild. | The full signed Windows installer transaction and interactive desktop acceptance remain open. A production updater needs the publisher's trust key. |
 | Windows update hold | The isolated staging fixture denied creating, overwriting and renaming update files or folders. Sibling cache writes and unlock passed. | Verify a genuine offered Spotify update in the supported per-user desktop layout. Store-managed and custom layouts are excluded. |
 | Arch and CachyOS | Added private vendor extraction through libarchive and native pacman management. Real pacman installed, upgraded and rolled back locally signed Spotify-named fixtures in an isolated root without changing the guest's system packages. | A genuine approved Arch Spotify package, an actual Arch or CachyOS desktop run and native system configuration for pacman holds are separate. |
-| Playback UI and audio | Frontend regressions cover stale playback updates, seek and volume independence, and animation suspension when hidden. Backend fixtures cover queue handling and embedded and sidecar lyrics. | Actual Spotify taskbar and SMTC, mini-player and fullscreen rendering, lyrics-provider service, physical audio and whole-desktop performance remain desktop acceptance items. |
+| Playback UI and audio | Frontend regressions cover stale playback updates, seek and volume independence, and automatic animation suspension when hidden. Backend fixtures cover queue handling and embedded and sidecar lyrics. Mini-player and fullscreen controls and layouts are implemented. | Actual Spotify taskbar and SMTC, mini-player and fullscreen rendering, live lyrics-provider behavior, and physical audio remain desktop acceptance items. Whole-desktop performance improvement is not established. |
 | Library and metadata | Local Home shows favourite albums and artists and recommends existing local playlists based on plays and track favourites. Recent additions are available as a Smart Playlist rule. Generated files verified artwork replacement across FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis while preserving encoded audio. | Verify the new controls and recommendations inside Spotify with a populated library. |
 | Appearance and settings | Control Centre offers gapless directly, local panel opacity, bounded artwork caching and native appearance selection. Linux can attach the pinned StarryNight files in the private profile and preserves the managed preset on reattach. Both platforms expose their build and pinned Marketplace version when available. | Confirm appearance across signed-in desktops and third-party themes. |
 
+| Downloader register IDs | Graphical route | Worker operation | Automated coverage |
+| --- | --- | --- | --- |
+| DL01–DL02 | Playlist URL entry and **Download**; accepts one or multiple URLs. | `download` | UI route assertion; generated destination, placement and bridge fixtures. |
+| DL03 | **Resume** saved queue or selected playlist. | `resume` | UI route assertion; queue persistence fixture. |
+| DL04 | **Retry failed tracks**. | `retry` | UI route assertion; downloader workflow and recovery fixtures. |
+| DL05 | **Sync playlist** for new or missing tracks. | `sync` | UI route assertion; worker operation validation. |
+| DL06 | **Check quality upgrades**. | `upgrade` | UI route assertion; source ranking and upgrade guard fixtures. |
+| DL07 | **Verify files** with optional tracked-playlist scope. | `verify` | UI route assertion; authenticated bridge and scoped verification fixture. |
+| DL08 | **Repair artwork**. | `repair-artwork` | UI route assertion; generated artwork repair fixture. |
+| DL09 | **Open logs**. | `open-logs` | UI route assertion; native folder opener. |
+| DL10 | Detect Firefox profiles, explicitly grant session access, then **Check sign-in** or use the profile for an operation. | `profiles`, `auth`, profile-scoped worker calls | UI route assertion; consent and unauthenticated challenge fixtures. Real signed-in provider behavior remains manual. |
+| DL11 | **Check for downloader updates**, **Update downloader tools**, and restore the previous verified tools when available. Linux directs dependency updates to its native package manager. | `check-updates`, `update`, `rollback-update` | UI route assertion; updater digest, failure and rollback fixtures. |
+| DL12 | **Check dependency versions** and show installed components and free disk space. | `diagnostics` | UI route assertion; bridge diagnostics fixture. |
+
+The UI sends downloader requests through the authenticated bridge. The bridge starts the shared Python worker, streams progress and terminal events, and forwards pause/cancel signals. `tests/test_downloader_ui.py` checks all twelve register routes plus progress, cancellation, multi-playlist input, settings and destination controls. This source-level route check does not claim a signed-in provider run.
+
 The playlist and album editor can save shared tags for up to 50 supported files and retry failures independently. Each file uses the existing backup and audio preservation checks. Desktop acceptance for the batch editor remains open.
 
-Remaining development includes support for additional Spotify package types and Linux themes, and several settings and appearance rows in the feature register. The manual checklist covers physical and account-dependent behavior separately.
+### Historical playback fixes and verification boundary
+
+| Area | Current evidence | Manual confirmation still needed |
+| --- | --- | --- |
+| Playback controls | The 11-test frontend transport suite checks command ordering, stale poll protection, playback clock updates, seek and volume routing, and independent track and collection durations. Backend Go tests cover queue and playback state. | Run the controls in both actual Spotify surfaces, including Windows media keys, taskbar and SMTC. |
+| Lyrics | Go fixtures verify embedded timed lyrics, embedded plain-text fallback, and a local sidecar. The authenticated lyrics route and UI are present. | Confirm live provider responses, rate limits and display inside the signed-in Spotify renderer. |
+| Mini-player and fullscreen | Both views and their shared playback-state bindings are present in the frontend and stylesheet. | Verify rendering, resizing and transport synchronization in Spotify Desktop. |
+| Animation suspension | The frontend test verifies the saved decoration preference, document visibility suspension and reduced-motion changes. | Measure whole-desktop CPU and GPU impact on a live Spotify host; no performance gain is claimed from the unit test. |
+| Performance | The scoped backend comparison and its limitations are recorded in the performance section below. | Full Spotify process-group, downloader, foreground/background, GPU, long-run and large-library measurements remain manual. |
+
+The remaining release limitations are genuine external or native-host checks: production update signing keys, an approved current Spotify Linux package, a verified catalogue of third-party extension conflicts, Arch/CachyOS hardware/desktop verification, signed-in provider behavior, physical output measurement, and interactive Spotify rendering. The supported Windows update hold is scoped to its verified per-user layout. Pacman status is read-only so SpotLabs does not rewrite system-wide package policy. These are not represented as passed installation or graphical acceptance tests.
+
+### Final Part 1 static audit
+
+The closure regression run passed `go test ./...` from `backend`, all 10 Python unit tests, `packaging/Test-Source.ps1` including all 11 frontend transport tests, `tests/Test-VersionMaintenance.ps1`, and `tests/Test-PreviewPolicy.ps1`. The Go vet scan still exits with seven `possible misuse of unsafe.Pointer` diagnostics at `backend/mpv_common.go:53,84,89` and `backend/mpv_windows.go:122,159,165,169`. Those conversions read libmpv-owned string, `mpv_node`, and event memory across the `syscall.Proc.Call` boundary; the callers copy data before `mpv_free`, `mpv_free_node_contents`, or the next `mpv_wait_event`. Comments now record these borrowed-pointer lifetimes. The diagnostics were not suppressed. Linux package compilation and archive inspection are performed during the final package build; physical output remains in the manual checklist.
 
 ## Release matrix
 
@@ -901,7 +931,7 @@ The candidate used 0.79 MiB more median private memory while idle and 0.75 MiB m
 
 The measured candidate executable matched the backend in the Windows preview ZIP, SHA-256 `b5a0b3ea14f8810705fec4046ad0dcdc3a9a3953ebe7f9e78464a50fc8ed7e47`. The rebuilt v1 and installed v1.1 executable digests were `f7d09ba35d6d34e1ac8a5cd686d738d7c22f1729c43e6a6d5ae3d244daac786a` and `c5ecdfed4370f0ba93d019867842a19572a9dd972a120978552ac58d107c37e6`. The generated host-only report contains the raw samples and dependency digests.
 
-Stock Spotify and its total process group, GPU, active and idle downloader, full-app foreground or background CPU, prolonged memory growth, animation suspension and large-library performance remain open. Verify those on a controlled desktop with a generated library.
+Stock Spotify and its total process group, GPU, active and idle downloader, full-app foreground or background CPU, prolonged memory growth and large-library performance remain open. Automatic decorative animation suspension is implemented and covered by the frontend test above; its whole-desktop resource impact remains unmeasured. Verify the remaining measurements on a controlled desktop with a generated library.
 
 ### Compatibility and installation
 

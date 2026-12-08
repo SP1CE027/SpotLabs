@@ -209,6 +209,16 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client'), [s
         }
     }
     Invoke-Spicetify @('config','custom_apps','local-hifi')
+    $conflictPython = Join-Path $base 'download-manager/bin/python/python.exe'
+    $conflictTool = Join-Path $base 'extension-conflicts.py'
+    $conflictCatalog = Join-Path $base 'extension-conflicts-catalog.json'
+    foreach ($file in $conflictPython,$conflictTool,$conflictCatalog) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw 'The installed Spicetify compatibility tool is incomplete. Repair SpotLabs from its setup package.' }
+    }
+    & $conflictPython -I -B $conflictTool reconcile --config (Join-Path $spicetifyBase 'config-xpui.ini') `
+        --profile-root $spicetifyBase --backup-root (Join-Path $base 'extension-conflict-backups') `
+        --report (Join-Path $base 'extension-conflicts.json') --catalog $conflictCatalog
+    if ($LASTEXITCODE) { throw 'The Spicetify compatibility audit could not be safely completed.' }
     if (Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui.spa')) {
         Invoke-Spicetify @('-n','backup','apply')
     } else {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -58,4 +59,43 @@ func platformMaintenanceCommand(action string) (*exec.Cmd, error) {
 	cmd := exec.Command(program, "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", script, "-Action", action)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 	return cmd, nil
+}
+
+func platformRestoreExtensionConflict(ctx context.Context, base, id string) error {
+	appData := os.Getenv("APPDATA")
+	if !filepath.IsAbs(base) || !filepath.IsAbs(appData) {
+		return fmt.Errorf("the active Spicetify profile could not be located")
+	}
+	profile := filepath.Join(appData, "spicetify")
+	config := filepath.Join(profile, "config-xpui.ini")
+	python := filepath.Join(base, "download-manager", "bin", "python", "python.exe")
+	script := filepath.Join(base, "extension-conflicts.py")
+	if err := maintenanceScript(python); err != nil {
+		return err
+	}
+	if err := maintenanceScript(script); err != nil {
+		return err
+	}
+	if err := maintenanceScript(config); err != nil {
+		return fmt.Errorf("the active Spicetify profile has no reportable configuration")
+	}
+	return runExtensionConflictRestore(ctx, python, script, config, profile,
+		filepath.Join(base, "extension-conflict-backups"), filepath.Join(base, "extension-conflicts.json"),
+		filepath.Join(base, "extension-conflicts-catalog.json"), id)
+}
+
+func runExtensionConflictRestore(ctx context.Context, python, script, config, profile, backups, report, catalog, id string) error {
+	operation, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	command := exec.CommandContext(operation, python, "-I", "-B", script, "restore",
+		"--config", config, "--profile-root", profile, "--backup-root", backups,
+		"--report", report, "--catalog", catalog, "--id", id, "--confirm-conflict-risk")
+	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if output, err := command.CombinedOutput(); err != nil {
+		if len(output) > 0 && len(output) <= 2048 {
+			return fmt.Errorf("extension restoration failed: %s", strings.TrimSpace(string(output)))
+		}
+		return fmt.Errorf("extension restoration did not complete")
+	}
+	return nil
 }

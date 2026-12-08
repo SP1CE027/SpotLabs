@@ -163,6 +163,10 @@ try {
         settings = (Join-Path $runtime 'config.json')
         downloaderCode = (Join-Path $runtime 'downloader-app')
         libraryRoots = (Join-Path $runtime 'library-roots.json')
+        conflictTool = (Join-Path $runtime 'extension-conflicts.py')
+        conflictCatalog = (Join-Path $runtime 'extension-conflicts-catalog.json')
+        conflictReport = (Join-Path $runtime 'extension-conflicts.json')
+        conflictBackups = (Join-Path $runtime 'extension-conflict-backups')
     }
     if ($marketplaceSource -ne $marketplace) { $paths.marketplace = $marketplace }
     if ($marketplacePalette) { $paths.marketplaceTheme = $marketplaceTheme }
@@ -240,6 +244,8 @@ try {
     $started = $true
     $null = New-Item -ItemType Directory -Path $paths.downloaderCode -Force
     Copy-Item -LiteralPath (Join-Path $source 'downloader/scripts') -Destination $paths.downloaderCode -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'extension-conflicts.py') -Destination $paths.conflictTool -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'extension-conflicts-catalog.json') -Destination $paths.conflictCatalog -Force
     if ($spotifyProcesses) { $spotifyProcesses | Stop-Process -ErrorAction Stop; $spotifyProcesses | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue }
     Write-Host 'Installing SpotLabs and validating the backend and client integration.'
     & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged -Downloader $downloader -PreviewSpotifyVersion $PreviewSpotifyVersion -NoStartup:$NoStartup -MarketplaceSource $marketplaceSource -MarketplacePalette $marketplacePalette

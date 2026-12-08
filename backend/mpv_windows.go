@@ -110,10 +110,15 @@ func (m *mpv) audioFilters() string {
 	name, _ := syscall.BytePtrFromString("af")
 	var node mpvNode
 	result, _, _ := m.api["get_property"].Call(m.handle, uintptr(unsafe.Pointer(name)), 6, uintptr(unsafe.Pointer(&node)))
+	runtime.KeepAlive(name)
 	if int32(result) < 0 {
 		return "Unavailable"
 	}
-	defer m.api["free_node_contents"].Call(uintptr(unsafe.Pointer(&node)))
+	defer func() {
+		m.api["free_node_contents"].Call(uintptr(unsafe.Pointer(&node)))
+		runtime.KeepAlive(&node)
+	}()
+	// Proc.Call returns a borrowed libmpv node; read it only until free_node_contents.
 	if node.format == 7 && node.value != 0 && (*mpvList)(unsafe.Pointer(node.value)).count > 0 {
 		return "Configured"
 	}
@@ -124,10 +129,14 @@ func (m *mpv) devices() []Device {
 	name, _ := syscall.BytePtrFromString("audio-device-list")
 	var node mpvNode
 	r, _, _ := m.api["get_property"].Call(m.handle, uintptr(unsafe.Pointer(name)), 6, uintptr(unsafe.Pointer(&node)))
+	runtime.KeepAlive(name)
 	if int32(r) < 0 {
 		return []Device{{"auto", "Windows default"}}
 	}
-	defer m.api["free_node_contents"].Call(uintptr(unsafe.Pointer(&node)))
+	defer func() {
+		m.api["free_node_contents"].Call(uintptr(unsafe.Pointer(&node)))
+		runtime.KeepAlive(&node)
+	}()
 	devices := parseMpvDevices(node)
 	if endpoint := defaultEndpoint(); endpoint != "" {
 		for _, device := range devices[1:] {
@@ -145,6 +154,8 @@ func (m *mpv) events() ([]endFile, int64) {
 	var loaded int64
 	for {
 		ptr, _, _ := m.api["wait_event"].Call(m.handle, 0)
+		// The event and its data are borrowed until the next wait_event call.
+		// Copy the scalar fields before advancing the libmpv event queue.
 		event := (*engineEvent)(unsafe.Pointer(ptr))
 		switch event.id {
 		case 0: // MPV_EVENT_NONE

@@ -20,24 +20,41 @@ type History struct {
 	Count int   `json:"count"`
 }
 
+type AudioProfilePreferences struct {
+	Volume    float64 `json:"volume"`
+	Device    string  `json:"device"`
+	Exclusive bool    `json:"exclusive"`
+}
+
+const (
+	audioProfileNormal = "normal"
+	audioProfileIEM    = "iem"
+)
+
 type Saved struct {
-	Current             string             `json:"current"`
-	Context             string             `json:"context"`
-	Position            float64            `json:"position"`
-	Paused              bool               `json:"paused,omitempty"`
-	Gapless             bool               `json:"gapless,omitempty"`
-	Queue               []string           `json:"queue"`
-	Priority            int                `json:"queuePriority,omitempty"`
-	Previous            []string           `json:"previous"`
-	Favorites           map[string]bool    `json:"favorites"`
-	CollectionFavorites map[string]bool    `json:"collectionFavorites,omitempty"`
-	History             map[string]History `json:"history"`
-	Volume              float64            `json:"volume"`
-	Muted               bool               `json:"muted"`
-	Shuffle             bool               `json:"shuffle"`
-	Repeat              string             `json:"repeat"`
-	Exclusive           bool               `json:"exclusive"`
-	Device              string             `json:"device"`
+	Current             string                             `json:"current"`
+	Context             string                             `json:"context"`
+	Position            float64                            `json:"position"`
+	Paused              bool                               `json:"paused,omitempty"`
+	Gapless             bool                               `json:"gapless,omitempty"`
+	Queue               []string                           `json:"queue"`
+	Priority            int                                `json:"queuePriority,omitempty"`
+	Previous            []string                           `json:"previous"`
+	Favorites           map[string]bool                    `json:"favorites"`
+	CollectionFavorites map[string]bool                    `json:"collectionFavorites,omitempty"`
+	History             map[string]History                 `json:"history"`
+	Volume              float64                            `json:"volume"`
+	Muted               bool                               `json:"muted"`
+	Shuffle             bool                               `json:"shuffle"`
+	Repeat              string                             `json:"repeat"`
+	Exclusive           bool                               `json:"exclusive"`
+	Device              string                             `json:"device"`
+	AudioProfiles       map[string]AudioProfilePreferences `json:"audioProfiles,omitempty"`
+	AudioProfileSchema  int                                `json:"audioProfileSchema,omitempty"`
+	AudioProfile        string                             `json:"audioProfile,omitempty"`
+	AudioAutomatic      bool                               `json:"audioAutomatic"`
+	IEMEndpoint         string                             `json:"iemEndpoint,omitempty"`
+	AudioLastEndpoint   string                             `json:"audioLastEndpoint,omitempty"`
 }
 
 type operation struct {
@@ -104,33 +121,39 @@ type State struct {
 }
 
 type Player struct {
-	listening        listeningLog
-	mu               sync.Mutex
-	mpv              *mpv
-	lib              *Library
-	file             string
-	saved            Saved
-	lastSave         time.Time
-	lastSeen         time.Time
-	background       bool
-	started          time.Time
-	session          string
-	revision         uint64
-	active           Track
-	entry            int64
-	successor        nativeSuccessor
-	nativeConsidered bool
-	nativeHandoff    bool
-	loading          bool
-	fileLoaded       bool
-	ended            bool
-	lastError        string
-	fallback         bool
-	exclusive        bool
-	device           string
-	retry            int
-	devices          []Device
-	deviceAt         time.Time
+	listening             listeningLog
+	mu                    sync.Mutex
+	mpv                   *mpv
+	lib                   *Library
+	file                  string
+	saved                 Saved
+	lastSave              time.Time
+	lastSeen              time.Time
+	background            bool
+	started               time.Time
+	session               string
+	revision              uint64
+	active                Track
+	entry                 int64
+	successor             nativeSuccessor
+	nativeConsidered      bool
+	nativeHandoff         bool
+	loading               bool
+	fileLoaded            bool
+	ended                 bool
+	lastError             string
+	fallback              bool
+	exclusive             bool
+	device                string
+	retry                 int
+	devices               []Device
+	deviceAt              time.Time
+	audioEndpointAt       time.Time
+	audioPendingEndpoint  string
+	audioPendingSince     time.Time
+	audioManualOverride   bool
+	audioOverrideEndpoint string
+	temporaryOutputMute   bool
 }
 
 func newPlayer(engine *mpv, library *Library, base string) *Player {
@@ -146,9 +169,80 @@ func newPlayer(engine *mpv, library *Library, base string) *Player {
 		p.saved.History = map[string]History{}
 	}
 	p.saved.Volume = min(100, max(0, p.saved.Volume))
+	initializeAudioProfiles(&p.saved)
+	previousEndpoint := p.saved.AudioLastEndpoint
+	currentEndpoint := activeAudioEndpoint(p.mpv, p.saved.Device)
+	if !p.saved.AudioAutomatic {
+		if currentEndpoint != "" && strings.EqualFold(currentEndpoint, previousEndpoint) {
+			p.audioManualOverride, p.audioOverrideEndpoint = true, currentEndpoint
+		} else {
+			p.saved.AudioAutomatic = true
+			p.saved.AudioProfile = automaticAudioProfile(currentEndpoint, p.saved.IEMEndpoint)
+			preferences := p.saved.AudioProfiles[p.saved.AudioProfile]
+			p.saved.Volume = safeAudioProfileVolume(p.saved.Volume, preferences.Volume)
+			p.saved.Device, p.saved.Exclusive = preferences.Device, preferences.Exclusive
+		}
+	}
+	p.saved.AudioLastEndpoint = currentEndpoint
+	p.audioEndpointAt = time.Now()
 	p.saved.Priority = min(len(p.saved.Queue), max(0, p.saved.Priority))
 	p.listening.load(filepath.Join(base, "listening.json"))
 	return p
+}
+
+func initializeAudioProfiles(saved *Saved) {
+	if saved.Device == "" {
+		saved.Device = "auto"
+	}
+	legacy := saved.AudioProfiles == nil
+	if legacy {
+		normal := AudioProfilePreferences{Volume: saved.Volume, Device: saved.Device, Exclusive: saved.Exclusive}
+		saved.AudioProfiles = map[string]AudioProfilePreferences{
+			audioProfileNormal: normal,
+			audioProfileIEM:    {Volume: min(25, normal.Volume), Device: "auto"},
+		}
+		saved.AudioAutomatic = true
+	}
+	for _, name := range []string{audioProfileNormal, audioProfileIEM} {
+		prefs, exists := saved.AudioProfiles[name]
+		if !exists {
+			prefs = AudioProfilePreferences{Volume: saved.Volume, Device: "auto"}
+			if name == audioProfileIEM {
+				prefs.Volume = min(25, saved.Volume)
+			}
+		}
+		prefs.Volume = min(100, max(0, prefs.Volume))
+		if prefs.Device == "" {
+			prefs.Device = "auto"
+		}
+		saved.AudioProfiles[name] = prefs
+	}
+	if saved.AudioProfile != audioProfileIEM {
+		saved.AudioProfile = audioProfileNormal
+	}
+	saved.AudioProfileSchema = 1
+	prefs := saved.AudioProfiles[saved.AudioProfile]
+	// Keep the pre-profile fields in sync for old portable backups and UI code.
+	saved.Device, saved.Exclusive = prefs.Device, prefs.Exclusive
+}
+
+func automaticAudioProfile(endpoint, iemEndpoint string) string {
+	if endpoint != "" && iemEndpoint != "" && strings.EqualFold(endpoint, iemEndpoint) {
+		return audioProfileIEM
+	}
+	return audioProfileNormal
+}
+
+func safeAudioProfileVolume(current, preferred float64) float64 {
+	return min(100, max(0, min(current, preferred)))
+}
+
+func cloneAudioProfiles(profiles map[string]AudioProfilePreferences) map[string]AudioProfilePreferences {
+	copy := make(map[string]AudioProfilePreferences, len(profiles))
+	for name, preferences := range profiles {
+		copy[name] = preferences
+	}
+	return copy
 }
 
 func (p *Player) persist() {
@@ -274,7 +368,8 @@ func (p *Player) startTrack(track Track, position float64, paused, recoverOutput
 			return err
 		}
 	}
-	for _, settings := range [][2]string{{"pause", yesNo(paused)}, {"volume", number(p.saved.Volume)}, {"mute", yesNo(p.saved.Muted)}} {
+	for _, settings := range [][2]string{{"pause", yesNo(paused)}, {"volume", number(p.saved.Volume)},
+		{"mute", yesNo(outputMustStayMuted(p.saved.Muted, p.temporaryOutputMute))}} {
 		if err := p.mpv.command("set", settings[0], settings[1]); err != nil {
 			return err
 		}
@@ -406,6 +501,7 @@ func (p *Player) fallbackOrFail() {
 func (p *Player) tick() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.watchAudioEndpoint()
 	if p.active.ID == "" {
 		p.mpv.events()
 		return
@@ -645,6 +741,9 @@ func (p *Player) applyLocked(op operation) error {
 			return err
 		}
 		p.saved.Volume = op.Value
+		prefs := p.saved.AudioProfiles[p.saved.AudioProfile]
+		prefs.Volume = op.Value
+		p.saved.AudioProfiles[p.saved.AudioProfile] = prefs
 	case "mute":
 		if err := p.mpv.command("set", "mute", yesNo(op.Flag)); err != nil {
 			return err
@@ -679,15 +778,214 @@ func (p *Player) applyLocked(op operation) error {
 			return errors.New("exclusive output is unavailable on this platform")
 		}
 		if op.Text == "auto" || slices.ContainsFunc(p.mpv.devices(), func(d Device) bool { return d.ID == op.Text }) {
+			previous := p.saved
+			previous.AudioProfiles = cloneAudioProfiles(p.saved.AudioProfiles)
 			p.saved.Device, p.saved.Exclusive = op.Text, op.Flag
+			prefs := p.saved.AudioProfiles[p.saved.AudioProfile]
+			prefs.Device, prefs.Exclusive = op.Text, op.Flag
+			p.saved.AudioProfiles[p.saved.AudioProfile] = prefs
 			if p.active.ID != "" {
-				return p.start(p.active.ID, p.saved.Position, p.mpv.property("pause") == "yes", false)
+				if err := p.restartCurrentOutput(); err != nil {
+					p.saved = previous
+					if rollbackErr := p.restartCurrentOutput(); rollbackErr != nil {
+						p.pauseAfterOutputFailure(rollbackErr)
+					}
+					return err
+				}
+			}
+			if endpoint := activeAudioEndpoint(p.mpv, p.saved.Device); endpoint != "" &&
+				!strings.EqualFold(endpoint, p.saved.AudioLastEndpoint) {
+				if err := p.updateAudioEndpoint(endpoint); err != nil {
+					return err
+				}
 			}
 		} else {
 			return errors.New("audio device is unavailable")
 		}
+	case "audio-profile":
+		if op.Text != audioProfileNormal && op.Text != audioProfileIEM {
+			return errors.New("choose Normal Mode or IEM Mode")
+		}
+		if err := p.switchAudioProfile(op.Text, false); err != nil {
+			return err
+		}
+	case "audio-auto":
+		endpoint := activeAudioEndpoint(p.mpv, p.saved.Device)
+		if op.Flag {
+			if err := p.switchAudioProfile(automaticAudioProfile(endpoint, p.saved.IEMEndpoint), true); err != nil {
+				return err
+			}
+		} else {
+			p.saved.AudioAutomatic = false
+			p.audioManualOverride, p.audioOverrideEndpoint = true, endpoint
+			if endpoint != "" {
+				p.saved.AudioLastEndpoint = endpoint
+			}
+		}
+	case "iem-endpoint":
+		if op.Text != "" && !slices.ContainsFunc(p.mpv.devices(), func(d Device) bool { return d.ID == op.Text && d.ID != "auto" }) {
+			return errors.New("select an available, named audio endpoint")
+		}
+		previousEndpoint := p.saved.IEMEndpoint
+		p.saved.IEMEndpoint = op.Text
+		endpoint := activeAudioEndpoint(p.mpv, p.saved.Device)
+		if p.saved.AudioAutomatic {
+			if err := p.switchAudioProfile(automaticAudioProfile(endpoint, p.saved.IEMEndpoint), true); err != nil {
+				p.saved.IEMEndpoint = previousEndpoint
+				return err
+			}
+			if endpoint != "" {
+				p.saved.AudioLastEndpoint = endpoint
+			}
+		}
 	default:
 		return fmt.Errorf("unknown playback command")
+	}
+	p.persist()
+	return nil
+}
+
+func (p *Player) switchAudioProfile(profile string, automatic bool) error {
+	if profile != audioProfileNormal && profile != audioProfileIEM {
+		return errors.New("invalid audio profile")
+	}
+	if p.saved.AudioProfiles == nil {
+		initializeAudioProfiles(&p.saved)
+	}
+	preferences, exists := p.saved.AudioProfiles[profile]
+	if !exists {
+		return errors.New("audio profile preferences are unavailable")
+	}
+	previous := p.saved
+	previous.AudioProfiles = cloneAudioProfiles(p.saved.AudioProfiles)
+	previousManualOverride, previousOverrideEndpoint := p.audioManualOverride, p.audioOverrideEndpoint
+	currentVolume := p.saved.Volume
+	if p.active.ID != "" {
+		if volume := p.mpv.number("volume"); volume >= 0 && volume <= 100 {
+			currentVolume = volume
+		}
+	}
+	// A profile switch may lower the current level but never raises it. The
+	// selected profile's preferred volume remains saved for an explicit slider
+	// adjustment by the user.
+	profileChanged := p.saved.AudioProfile != profile
+	deviceChanged := p.saved.Device != preferences.Device || p.saved.Exclusive != preferences.Exclusive
+	p.saved.AudioProfile = profile
+	p.saved.AudioAutomatic = automatic
+	if automatic {
+		p.audioManualOverride, p.audioOverrideEndpoint = false, ""
+	} else {
+		p.audioManualOverride, p.audioOverrideEndpoint = true, p.saved.AudioLastEndpoint
+	}
+	p.saved.Device, p.saved.Exclusive = preferences.Device, preferences.Exclusive
+	p.saved.Volume = safeAudioProfileVolume(currentVolume, preferences.Volume)
+	if err := p.mpv.command("set", "volume", number(p.saved.Volume)); err != nil {
+		p.saved = previous
+		p.audioManualOverride, p.audioOverrideEndpoint = previousManualOverride, previousOverrideEndpoint
+		return err
+	}
+	if deviceChanged && p.active.ID != "" {
+		if err := p.restartCurrentOutput(); err != nil {
+			volume := p.saved.Volume
+			p.saved = previous
+			p.saved.Volume = min(p.saved.Volume, volume)
+			p.audioManualOverride, p.audioOverrideEndpoint = previousManualOverride, previousOverrideEndpoint
+			if rollbackErr := p.restartCurrentOutput(); rollbackErr != nil {
+				p.pauseAfterOutputFailure(rollbackErr)
+			}
+			return err
+		}
+		p.saved.AudioLastEndpoint = activeAudioEndpoint(p.mpv, p.saved.Device)
+		if !automatic {
+			p.audioOverrideEndpoint = p.saved.AudioLastEndpoint
+		}
+	}
+	if profileChanged || deviceChanged || previous.Volume != p.saved.Volume || previous.AudioAutomatic != p.saved.AudioAutomatic {
+		p.persist()
+	}
+	return nil
+}
+
+func (p *Player) restartCurrentOutput() error {
+	if p.active.ID == "" {
+		return nil
+	}
+	position := p.saved.Position
+	if current := p.mpv.number("time-pos"); current >= 0 {
+		position = current
+	}
+	paused := p.mpv.property("pause") == "yes"
+	wasMuted := p.mpv.property("mute") == "yes"
+	keepMuted := outputMustStayMuted(wasMuted, p.saved.Muted)
+	if !wasMuted {
+		if err := p.mpv.command("set", "mute", "yes"); err != nil {
+			return err
+		}
+	}
+	previousTemporaryMute := p.temporaryOutputMute
+	p.temporaryOutputMute = true
+	if err := p.start(p.active.ID, position, paused, false); err != nil {
+		p.temporaryOutputMute = previousTemporaryMute
+		if !keepMuted {
+			_ = p.mpv.command("set", "mute", "no")
+		}
+		return err
+	}
+	p.temporaryOutputMute = previousTemporaryMute
+	if !keepMuted {
+		if err := p.mpv.command("set", "mute", "no"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func outputMustStayMuted(wasMuted, savedMuted bool) bool { return wasMuted || savedMuted }
+
+func (p *Player) pauseAfterOutputFailure(cause error) {
+	_ = p.mpv.command("set", "pause", "yes")
+	p.saved.Paused = true
+	p.lastError = "The selected audio output could not be reopened; playback was paused. " + cause.Error()
+	p.persist()
+}
+
+func (p *Player) watchAudioEndpoint() {
+	if time.Since(p.audioEndpointAt) < 500*time.Millisecond {
+		return
+	}
+	p.audioEndpointAt = time.Now()
+	endpoint := activeAudioEndpoint(p.mpv, p.saved.Device)
+	if strings.EqualFold(p.saved.AudioLastEndpoint, endpoint) {
+		p.audioPendingEndpoint = ""
+		return
+	}
+	if p.audioPendingEndpoint != endpoint {
+		p.audioPendingEndpoint, p.audioPendingSince = endpoint, time.Now()
+		return
+	}
+	if time.Since(p.audioPendingSince) < 750*time.Millisecond {
+		return
+	}
+	p.audioPendingEndpoint = ""
+	if err := p.updateAudioEndpoint(endpoint); err != nil {
+		log.Printf("Automatic audio profile update: %v", err)
+	}
+}
+
+func (p *Player) updateAudioEndpoint(endpoint string) error {
+	if strings.EqualFold(p.saved.AudioLastEndpoint, endpoint) {
+		return nil
+	}
+	previous := p.saved
+	previous.AudioProfiles = cloneAudioProfiles(p.saved.AudioProfiles)
+	previousManualOverride, previousOverrideEndpoint := p.audioManualOverride, p.audioOverrideEndpoint
+	p.saved.AudioLastEndpoint = endpoint
+	if endpoint == "" || p.saved.AudioAutomatic || p.audioManualOverride && !strings.EqualFold(endpoint, p.audioOverrideEndpoint) {
+		if err := p.switchAudioProfile(automaticAudioProfile(endpoint, p.saved.IEMEndpoint), true); err != nil {
+			p.saved = previous
+			p.audioManualOverride, p.audioOverrideEndpoint = previousManualOverride, previousOverrideEndpoint
+			return err
+		}
 	}
 	p.persist()
 	return nil

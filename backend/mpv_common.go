@@ -44,6 +44,8 @@ var safeMpvOptions = [][2]string{
 	{"demuxer", "lavf"}, {"demuxer-lavf-o", "protocol_whitelist=file"},
 }
 
+// cString copies a NUL-terminated string borrowed from libmpv. Callers must
+// convert it before releasing the owning property or node contents.
 func cString(ptr uintptr) string {
 	if ptr == 0 {
 		return ""
@@ -77,6 +79,8 @@ func parseMpvDevices(node mpvNode) []Device {
 	if node.format != 7 || node.value == 0 {
 		return devices
 	}
+	// mpv_node_list pointers are C-owned and borrowed from node. The caller
+	// keeps that node alive through this copy and frees it with libmpv afterward.
 	list := (*mpvList)(unsafe.Pointer(node.value))
 	for _, item := range unsafe.Slice(list.values, list.count) {
 		if item.format != 8 || item.value == 0 {

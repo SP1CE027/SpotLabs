@@ -205,6 +205,35 @@ func bridge(ctx context.Context, config Config, address, data string, library *L
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
 			respond(w, map[string]string{"version": bridgeVersion, "protocol": bridgeProtocol,
 				"pid": strconv.Itoa(os.Getpid()), "audio": "ready", "session": player.session})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/extension-conflicts":
+			report, err := readExtensionConflictReport(data)
+			if err != nil {
+				http.Error(w, "could not read the extension compatibility report", http.StatusInternalServerError)
+				return
+			}
+			respond(w, report)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/extension-conflicts/restore":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+			decoder.DisallowUnknownFields()
+			var request extensionConflictRestoreRequest
+			if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || !request.ConfirmConflictRisk {
+				http.Error(w, "confirm the item-specific conflict warning before restoring", http.StatusBadRequest)
+				return
+			}
+			if err := restoreExtensionConflict(r.Context(), data, request.ID); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			report, err := readExtensionConflictReport(data)
+			if err != nil {
+				http.Error(w, "the extension conflict was restored, but the updated report could not be read", http.StatusInternalServerError)
+				return
+			}
+			respond(w, report)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/update-history":
 			entries, err := readUpdateHistory(data)
 			if err != nil {

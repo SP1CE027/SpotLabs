@@ -40,7 +40,7 @@ The development preview for signed Win32 Spotify `1.3.12.2781` requires explicit
 
 ## Linux runtime
 
-Build the Linux archive with `./packaging/Build-Linux.ps1`. Extract it and run `sh install-backend.sh check` followed by `sh install-backend.sh install`. The check lists missing system tools. The installer uses per-user XDG locations and the `run-backend.sh` path it reports. Use its `repair`, `rollback`, and `remove` commands for maintenance. Linux packages remain experimental while the compatibility manifest has no approved Linux Spotify host.
+Build the Linux archive with `./packaging/Build-Linux.ps1`. Extract it and run `sh install-backend.sh setup` from a terminal as a regular user. The coordinated entry point supports Debian 12+, Ubuntu 24.04+, Arch and CachyOS x86-64, prompts before installing system dependencies, provisions the backend and verified Deno when needed, and asks separately whether to attach the private Spotify preview. Use `--without-spotify` for backend-only setup. It uses per-user XDG locations and reports the `run-backend.sh` path. The lower-level `check`, `install`, `repair`, `rollback`, and `remove` commands remain available for maintenance. Linux packages remain experimental while the compatibility manifest has no approved Linux Spotify host.
 
 On a Linux test machine with FFmpeg, libmpv, ALSA, Python and D-Bus, run `dbus-run-session -- python3 -I -B tests/test_linux_bundle.py <archive>` as a standard user. This exercises an isolated package with generated audio. The graphical Spotify integration has its own release checks.
 

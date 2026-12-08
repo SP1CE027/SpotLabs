@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -120,6 +121,33 @@ func (m *mpv) devices() []Device {
 	}
 	defer m.freeNode(&node)
 	return parseMpvDevices(node)
+}
+
+func activeAudioEndpoint(m *mpv, selected string) string {
+	if m == nil {
+		if selected != "" && selected != "auto" {
+			return selected
+		}
+		return ""
+	}
+	device := strings.TrimSpace(m.property("audio-device"))
+	if device != "" && device != "auto" {
+		for _, candidate := range m.devices() {
+			if strings.EqualFold(candidate.ID, device) {
+				return candidate.ID
+			}
+		}
+	}
+	if selected != "" && selected != "auto" {
+		for _, candidate := range m.devices() {
+			if strings.EqualFold(candidate.ID, selected) {
+				return candidate.ID
+			}
+		}
+	}
+	// With "auto", PipeWire/ALSA's actual route is not available here as a
+	// stable identity. Keep manual switching and report that limitation.
+	return ""
 }
 
 func (m *mpv) events() ([]endFile, int64) {

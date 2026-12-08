@@ -568,6 +568,18 @@ function LocalLibrary({ bridge }) {
 
 function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled,
   artworkCache, gapless, solidPanels, changePanelTransparency}) {
+  const runtime = react.useSyncExternalStore(bridge.subscribe, bridge.libraryView);
+  const playback = runtime.state;
+  const saved = playback?.saved || {};
+  const activeProfile = saved.audioProfile === "iem" ? "iem" : "normal";
+  const activeProfileName = activeProfile === "iem" ? "IEM Mode" : "Normal Mode";
+  const profilePreferences = saved.audioProfiles?.[activeProfile] || {
+    volume:saved.volume ?? (activeProfile === "iem" ? 25 : 100), device:saved.device || "auto", exclusive:Boolean(saved.exclusive)
+  };
+  const deviceList = playback?.devices || [];
+  const currentEndpoint = saved.audioLastEndpoint || "";
+  const currentDeviceName = deviceList.find(item => item.id === currentEndpoint)?.name ||
+    deviceList.find(item => item.id === saved.device)?.name || (saved.device === "auto" ? "System default" : "Unavailable saved device");
   const [roots, setRoots] = useState(null);
   const [path, setPath] = useState("");
   const [saving, setSaving] = useState(false);
@@ -599,8 +611,37 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
   const installation = bridge.installation;
   return h("section", {className:"lh-section lh-management"},
     h("h1", null, "Control Centre"),
-    h("section", null, h("h2", null, "Audio"),
-      control("Audio Output", () => setPanel("output"), {className:"lh-chip"}),
+    h("section", null, h("h2", null, "Audio Profiles"),
+      h("p", null, "Current output: " + currentDeviceName),
+      h("p", null, "Current profile: " + activeProfileName),
+      h("div", {className:"lh-tabs", "aria-label":"Audio profile selection"},
+        control("Normal Mode", () => bridge.command("audio-profile", {text:"normal"}),
+          {className:"lh-chip", "aria-pressed":activeProfile === "normal", disabled:!connected}),
+        control("IEM Mode", () => bridge.command("audio-profile", {text:"iem"}),
+          {className:"lh-chip", "aria-pressed":activeProfile === "iem", disabled:!connected})),
+      h("label", null, h("input", {type:"checkbox", checked:Boolean(saved.audioAutomatic), disabled:!connected,
+        onChange:event => bridge.command("audio-auto", {flag:event.target.checked})}),
+        " Automatically select a profile when the active endpoint changes"),
+      h("label", null, "KZ IEM endpoint", h("select", {value:saved.iemEndpoint || "", disabled:!connected,
+        onChange:event => bridge.command("iem-endpoint", {text:event.target.value})},
+        h("option", {value:""}, "Not assigned"), ...deviceList.filter(item => item.id !== "auto").map(item =>
+          h("option", {key:item.id, value:item.id}, item.name)))),
+      currentEndpoint ? h("p", null, "Endpoint changes are detected from the operating system's stable device identifier. Analog IEMs sharing the same jack cannot be distinguished.") :
+        h("p", null, "This output does not expose a stable endpoint identifier. Automatic KZ detection is unavailable here; manual profile switching remains available."),
+      h("label", null, "Preferred volume for " + activeProfileName,
+        range("Preferred volume for " + activeProfileName, profilePreferences.volume, 100, 1,
+          value => bridge.command("volume", {value}), !connected)),
+      saved.volume !== undefined && saved.volume < profilePreferences.volume &&
+        h("p", null, "Current playback remains at " + Math.round(saved.volume) + "% after the safety cap. Moving the slider applies your chosen level."),
+      h("label", null, "Preferred output for " + activeProfileName, h("select", {value:profilePreferences.device || "auto", disabled:!connected,
+        onChange:event => bridge.command("output", {text:event.target.value, flag:Boolean(profilePreferences.exclusive)})},
+        ...deviceList.map(item => h("option", {key:item.id, value:item.id}, item.name)))),
+      playback?.diagnostics?.exclusiveAvailable && h("label", null, h("input", {type:"checkbox", checked:Boolean(profilePreferences.exclusive), disabled:!connected,
+        onChange:event => bridge.command("output", {text:profilePreferences.device || "auto", flag:event.target.checked})}),
+        " Request WASAPI Exclusive for " + activeProfileName),
+      saved.iemEndpoint && control("Remove KZ endpoint assignment", () => bridge.command("iem-endpoint", {text:""}),
+        {className:"lh-chip", disabled:!connected}),
+      control("Audio Output details", () => setPanel("output"), {className:"lh-chip"}),
       h("label", null, h("input", {type:"checkbox", checked:Boolean(gapless), disabled:!connected,
         onChange:event => bridge.command("gapless", {flag:event.target.checked})}), " Gapless for compatible tracks in queue order")),
     h("details", {onToggle:event => setDownloadsOpen(event.currentTarget.open)}, h("summary", null, "Downloads"),
@@ -691,7 +732,62 @@ function SpotLabsMaintenance({bridge, connected, library, roots}) {
       h("dt", null, "Downloader"), h("dd", null, downloadState)),
     h(DesktopMaintenanceActions, {bridge, connected, actions:[
       ["logs","Open installation and backend logs"], ["repair","Repair SpotLabs"], ["reset-index","Rebuild cached library index"]]}),
+    h(ExtensionConflictReview, {bridge, connected}),
     h("a", {href:"https://github.com/SP1CE027/SpotLabs#repair-and-compatibility", target:"_blank", rel:"noreferrer"}, "Repair and recovery instructions"));
+}
+
+function ExtensionConflictReview({bridge, connected}) {
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  const [restoring, setRestoring] = useState("");
+
+  async function refresh() {
+    setWorking(true);
+    setError("");
+    try { setReport(await bridge.readExtensionConflicts()); }
+    catch (failure) { setError(failure.message); }
+    finally { setWorking(false); }
+  }
+
+  async function restore(item) {
+    const warning = `Restore ${item.name} (${item.version || "version unknown"})?\n\n` +
+      `Affected feature: ${item.affectedFeature}\nEvidence: ${item.evidence}\n\n` +
+      "This restores its Spicetify registration or component and may reintroduce the reported conflict. Continue?";
+    if (!window.confirm(warning)) return;
+    setRestoring(item.id);
+    setError("");
+    try { setReport(await bridge.restoreExtensionConflict(item.id)); }
+    catch (failure) { setError(failure.message); }
+    finally { setRestoring(""); }
+  }
+
+  const actionable = report?.items?.filter(item => item.restorable && item.resolved &&
+    ["disabled","removed"].includes(item.action)) || [];
+  return h("details", {onToggle:event => { if (event.currentTarget.open && connected && !report) refresh(); }},
+    h("summary", null, "Spicetify compatibility report"),
+    control(working ? "Refreshing…" : "Refresh report", refresh, {className:"lh-chip", disabled:!connected || working || Boolean(restoring)}),
+    error && h("p", {role:"status"}, error),
+    report && h("div", null,
+      report.generatedAt && h("p", null, "Report generated " + new Date(report.generatedAt).toLocaleString() +
+        " · catalog " + report.catalogRevision),
+      h("h3", null, "Findings and recorded changes"),
+      report.items.length ? h("ul", {className:"lh-queue"}, ...report.items.map(item =>
+        h("li", {key:item.id},
+          h("strong", null, `${item.name}${item.version && item.version !== "unknown" ? " · " + item.version : ""}`),
+          h("p", null, `${item.action}: ${item.result}`),
+          h("p", null, `${item.affectedFeature} · ${item.evidence}`),
+          item.backup && h("p", null, "Backup: " + item.backup),
+          actionable.includes(item) && control(restoring === item.id ? "Restoring…" : "Restore this item",
+            () => restore(item), {className:"lh-chip", disabled:Boolean(restoring)})))) :
+        h("p", null, report.catalogRevision === "not-run" ?
+          "No compatibility audit has been recorded. Repair SpotLabs or reattach the desktop integration to create one." :
+          "No registered extension conflict was found."),
+      report.inventory?.length > 0 && h("details", null,
+        h("summary", null, `Installed customization inventory (${report.inventory.length})`),
+        h("ul", {className:"lh-queue"}, ...report.inventory.map(item => h("li", {key:item.id},
+          h("strong", null, `${item.name}${item.version && item.version !== "unknown" ? " · " + item.version : ""}`),
+          h("p", null, `${item.kind} · ${item.result}`), h("p", null, item.evidence)))))));
 }
 
 function SpotLabsUpdates({bridge, connected, installation}) {
@@ -720,6 +816,9 @@ function SpotLabsUpdates({bridge, connected, installation}) {
     available: result?.tag + " is available for this platform.",
     missingPackage: result?.tag + " has no stable package listed for this platform."
   };
+  const linuxHoldActions = installation.platform?.startsWith("Linux") && installation.linuxPackageManager !== "apt" ? [] : [
+    ["spotify-lock","Hold Spotify version"], ["spotify-unlock","Release Spotify hold"]
+  ];
   return h("section", null,
     h("h2", null, "Updates"),
     installation.spotifySupport && h("p", null, installation.spotifySupport),
@@ -733,7 +832,7 @@ function SpotLabsUpdates({bridge, connected, installation}) {
     h("details", null, h("summary", null, "Manage Spotify version"),
       h(DesktopMaintenanceActions, {bridge, connected, actions:[
         ["spotify-status","Spotify and version-lock status"], ["spotify-install","Install an approved Spotify version"],
-        ["spotify-lock","Hold Spotify version"], ["spotify-unlock","Release Spotify hold"],
+        ...linuxHoldActions,
         ["spotify-rollback","Roll back Spotify"], ["spotify-recover","Recover interrupted Spotify installation"]]})),
     (error || result) && h("p", {role:"status"}, error || messages[result.status]),
     result?.page && h("a", {href:result.page, target:"_blank", rel:"noreferrer"}, "View release on GitHub"),

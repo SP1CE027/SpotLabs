@@ -39,7 +39,8 @@
   }
 
   async function request(path, options = {}) {
-    const timeout = AbortSignal.timeout(/^(metadata|track-cover)\//.test(path) ? 55000 : /^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : path.startsWith("releases?") ? 7000 : 3500);
+    const timeout = AbortSignal.timeout(path === "extension-conflicts/restore" ? 13000 :
+      /^(metadata|track-cover)\//.test(path) ? 55000 : /^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : path.startsWith("releases?") ? 7000 : 3500);
     const response = await fetch(base + path, {
       ...options, headers: { ...headers, ...options.headers }, credentials: "omit",
       redirect: "error", cache: "no-store", signal: options.signal ? AbortSignal.any([timeout,options.signal]) : timeout
@@ -247,6 +248,10 @@
     checkRelease: (installed, preview) => request("releases?" + new URLSearchParams({installed, preview})).then(response => response.json()),
     readHealth: () => request("health").then(response => response.json()),
     readUpdateHistory: () => request("update-history").then(response => response.json()),
+    readExtensionConflicts: () => request("extension-conflicts").then(response => response.json()),
+    restoreExtensionConflict: id => request("extension-conflicts/restore", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({id,confirmConflictRisk:true})
+    }).then(response => response.json()),
     desktopMaintenance: action => request("desktop-maintenance", {method:"POST",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(action)}).then(() => undefined),
     readMusicRoots: () => request("library-roots").then(response => response.json()),

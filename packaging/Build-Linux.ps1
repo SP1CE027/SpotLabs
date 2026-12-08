@@ -47,11 +47,13 @@ if ($UpdatePublicKey) {
     if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Expected a base64 Ed25519 public key.' }
     $key | Set-Content -LiteralPath (Join-Path $payload 'update-trust.pub') -Encoding ascii
 }
-foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py','manage-spotify.py','manage-arch.py','spotlabs-desktop.py','update-spotlabs.py','desktop-maintenance.py') {
+foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py','manage-spotify.py','manage-arch.py','spotlabs-desktop.py','update-spotlabs.py','desktop-maintenance.py','setup-linux.py') {
     $source = Join-Path $PSScriptRoot "linux/$file"
     $lf = [IO.File]::ReadAllText($source).Replace([string]([char]13)+[char]10,[string][char]10)
     [IO.File]::WriteAllText((Join-Path $payload $file),$lf,[Text.UTF8Encoding]::new($false))
 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'extension-conflicts.py') -Destination $payload
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'extension-conflicts.json') -Destination (Join-Path $payload 'extension-conflicts-catalog.json')
 foreach ($directory in 'scripts','scripts/plugins/music-local/yt_dlp_plugins/extractor','scripts/plugins/music-local/yt_dlp_plugins/postprocessor') {
     $destination = (New-Item -ItemType Directory -Path (Join-Path $payload "downloader/$directory") -Force).FullName
     Get-ChildItem -LiteralPath (Join-Path $project "downloader/$directory") -File -Filter '*.py' |
