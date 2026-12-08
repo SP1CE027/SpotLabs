@@ -142,6 +142,11 @@ function LocalLibrary({ bridge }) {
     return sortOptions.some(([key]) => key === stored) ? stored : "order";
   });
   const [limit, setLimit] = useState(80);
+  const [solidPanels, setSolidPanels] = useState(() => localStorage.getItem("spotlabs:solid-panels") === "on");
+  function changePanelTransparency(solid) {
+    localStorage.setItem("spotlabs:solid-panels", solid ? "on" : "off");
+    setSolidPanels(solid);
+  }
   const [smartPlaylists, setSmartPlaylists] = useState([]);
   useEffect(() => {
     if (!connected) return;
@@ -378,7 +383,7 @@ function LocalLibrary({ bridge }) {
         control(h(react.Fragment,null,h(Artwork,{bridge,path:art,size:"lh-home-art"}),h("strong",null,title)),go,{className:"lh-home-card",key})))) : null;
   }
 
-  return h("section", { className:"lh-app"+(hostLibrary?" lh-unified":""), "aria-label":"Local Music" },
+  return h("section", { className:"lh-app"+(hostLibrary?" lh-unified":"")+(solidPanels?" lh-solid-panels":""), "aria-label":"Local Music" },
     status.panelMount && window.LocalHiFiShell?.LocalPanel && Spicetify.ReactDOM?.createPortal?.(
       h(window.LocalHiFiShell.LocalPanel,{kind:status.rightPanel}), status.panelMount),
     !hostLibrary && h("aside", { className:"lh-sidebar", "aria-label":"Local Library fallback" },
@@ -405,7 +410,9 @@ function LocalLibrary({ bridge }) {
         range("Local playback position", saved.position || 0, current?.duration || 0, .1, value => bridge.command("seek",{value}), !state?.active),
         h("span", null, bridge.clock(saved.position) + " / " + bridge.clock(current?.duration))
       ),
-      panel === "control" && h(ControlCentre, {bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled:status.decorationsEnabled}),
+      panel === "control" && h(ControlCentre, {bridge, connected, library, setSmartPlaylists, setPanel,
+        decorationsEnabled:status.decorationsEnabled, artworkCache:status.artworkCache, gapless:saved.gapless,
+        solidPanels, changePanelTransparency}),
       panel === "downloads" && h(DownloadCentre, {bridge, connected}),
       panel === "smart" && h(SmartPlaylists, {bridge, connected, entries:smartPlaylists, setEntries:setSmartPlaylists,
         open:item=>choose("smart:"+item.ID)}),
@@ -559,7 +566,8 @@ function LocalLibrary({ bridge }) {
   );
 }
 
-function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled}) {
+function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled,
+  artworkCache, gapless, solidPanels, changePanelTransparency}) {
   const [roots, setRoots] = useState(null);
   const [path, setPath] = useState("");
   const [saving, setSaving] = useState(false);
@@ -591,8 +599,10 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
   const installation = bridge.installation;
   return h("section", {className:"lh-section lh-management"},
     h("h1", null, "Control Centre"),
-    h("div", {className:"lh-tabs"},
-      control("Audio Output", () => setPanel("output"), {className:"lh-chip"})),
+    h("section", null, h("h2", null, "Audio"),
+      control("Audio Output", () => setPanel("output"), {className:"lh-chip"}),
+      h("label", null, h("input", {type:"checkbox", checked:Boolean(gapless), disabled:!connected,
+        onChange:event => bridge.command("gapless", {flag:event.target.checked})}), " Gapless for compatible tracks in queue order")),
     h("details", {onToggle:event => setDownloadsOpen(event.currentTarget.open)}, h("summary", null, "Downloads"),
       downloadsOpen && h(DownloadCentre, {bridge, connected, embedded:true})),
     h("h2", null, "Library folders"),
@@ -616,14 +626,23 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
       decorationsEnabled !== undefined && h("label", null,
         h("input", {type:"checkbox", checked:decorationsEnabled, onChange:event => window.LocalHiFiShell?.setDecorationsEnabled(event.target.checked)}),
         " StarryNight decorative animations"),
+      h("label", null, h("input", {type:"checkbox", checked:solidPanels,
+        onChange:event => changePanelTransparency(event.target.checked)}), " Use opaque local library panels"),
+      h(DesktopMaintenanceActions, {bridge, connected, actions:[["appearance","Choose a SpotLabs appearance"]]}),
       Spicetify.Config?.custom_apps?.includes("marketplace") &&
         control("Spicetify Marketplace", () => Spicetify.Platform.History.push("/marketplace"), {className:"lh-chip"})),
+    h("section", null, h("h2", null, "Performance"),
+      h("label", null, "In-memory artwork cache", h("select", {value:artworkCache,
+        onChange:event => bridge.setArtworkCache(Number(event.target.value))},
+        h("option", {value:0}, "Off"), h("option", {value:1}, "Standard (up to 4 MiB)"),
+        h("option", {value:2}, "Extended (up to 16 MiB)")))),
     installation && h(SpotLabsUpdates, {bridge, connected, installation}),
     h(SpotLabsMaintenance, {bridge, connected, library, roots}),
     installation && h("section", null,
       h("h2", null, "About"),
       h("p", null, "SpotLabs " + installation.release + (installation.preview ? " preview" : "") + " · Beyond streaming."),
-      h("p", null, [installation.platform, "Spotify " + installation.spotify, "Spicetify " + installation.spicetify].join(" · ")),
+      h("p", null, [installation.platform, "Spotify " + installation.spotify, "Spicetify " + installation.spicetify,
+        installation.marketplace && "Marketplace " + installation.marketplace].filter(Boolean).join(" · ")),
       installation.build && h("p", null, "Build " + installation.build),
       h("p", null, "SpotLabs is an unofficial integration for Spotify Desktop."),
       h("a", {href:"https://github.com/SP1CE027/SpotLabs", target:"_blank", rel:"noreferrer"}, "Project and third-party notices")));

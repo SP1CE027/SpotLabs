@@ -35,7 +35,7 @@ foreach ($artifact in $artifacts) {
     if ($file.PSIsContainer -or $file.Length -ne $artifact.bytes) { throw "Size mismatch for $name." }
     $requiredEntries = switch -Regex ($name) {
         '\.zip$' { 'Manage.ps1'; 'build-info.json'; 'bin/LocalHiFi.exe'; 'packaging/Install-SpotLabs.ps1'; 'packaging/PE.ps1'; 'packaging/Manage-Spotify.ps1'; 'packaging/Update-SpotLabs.ps1'; 'packaging/DesktopMaintenance.ps1'; 'packaging/SpotifyUpdateLock.ps1'; 'docs/MANUAL-ACCEPTANCE.md'; 'downloader/scripts/worker.py'; 'downloader/scripts/ogg_metadata.py' }
-        '\.tar\.gz$' { 'bin/spotlabs-backend'; 'install-backend.sh'; 'manage-backend.py'; 'manage-spotify.py'; 'manage-arch.py'; 'spotlabs-desktop.py'; 'update-spotlabs.py'; 'desktop-maintenance.py'; 'docs/MANUAL-ACCEPTANCE.md'; 'downloader/scripts/worker.py'; 'downloader/scripts/ogg_metadata.py' }
+        '\.tar\.gz$' { 'bin/spotlabs-backend'; 'build-info.json'; 'appearance.json'; 'install-backend.sh'; 'manage-backend.py'; 'manage-spotify.py'; 'manage-arch.py'; 'spotlabs-desktop.py'; 'update-spotlabs.py'; 'desktop-maintenance.py'; 'docs/MANUAL-ACCEPTANCE.md'; 'downloader/scripts/worker.py'; 'downloader/scripts/ogg_metadata.py' }
     }
     if (!$requiredEntries) { continue }
     $entries = & tar -tf $file.FullName | ForEach-Object { $_.Replace('\','/') -replace '^\./', '' }

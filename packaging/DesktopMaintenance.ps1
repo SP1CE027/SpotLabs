@@ -1,6 +1,6 @@
 param(
     [ValidateSet('spotify-status','spotify-lock','spotify-unlock','spotify-install','spotify-rollback','spotify-recover',
-        'update-check','update-install','update-rollback','update-recover','repair','reset-index','logs')][string]$Action
+        'update-check','update-install','update-rollback','update-recover','appearance','repair','reset-index','logs')][string]$Action
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,10 +25,15 @@ try {
             } else { & $spotify -Action $operation -Consent }
         }
         'update-*' { & (Join-Path $PSScriptRoot 'Update-SpotLabs.ps1') -Action $Action.Substring(7) -Consent }
-        'repair' {
+        {$_ -in 'repair','appearance'} {
             $config = Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json
+            $appearance = 'Preserve'
+            if ($Action -eq 'appearance') {
+                $appearance = Read-Host 'Choose StarryNight, Original, Marketplace or Preserve'
+                if ($appearance -notin 'StarryNight','Original','Marketplace','Preserve') { throw 'Choose an appearance from the list.' }
+            }
             & (Join-Path $PSScriptRoot 'Install-SpotLabs.ps1') Install -MusicRoot $config.Root -DownloadRoot $config.Downloader.Saves `
-                -PreviewSpotifyVersion $config.PreviewSpotifyVersion -Appearance Preserve
+                -PreviewSpotifyVersion $config.PreviewSpotifyVersion -Appearance $appearance
         }
         'reset-index' {
             $index = Join-Path $runtime 'library.json'

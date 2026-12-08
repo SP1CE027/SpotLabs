@@ -130,7 +130,10 @@ def configure_client(config, policy, version, connection):
     app.mkdir(parents=True)
     for name in ('manifest.json', 'index.js', 'style.css'):
         shutil.copyfile(client / name, app / name)
+    build = PAYLOAD / 'build-info.json'
+    revision = read(build).get('sourceRevision', '') if build.is_file() else ''
     metadata = {'release': policy['release'], 'preview': version not in policy['linuxApproved'],
+                'build': revision[:12], 'marketplace': policy['marketplace'],
                 'platform': 'Linux x64', 'spotify': version, 'spotifyType': 'Private vendor package',
                 'spotifySupport': 'Exact SpotLabs Linux preview' if version not in policy['linuxApproved'] else 'Approved host',
                 'approvedSpotify': ', '.join(policy['linuxApproved']), 'spicetify': policy['spicetify']}
@@ -155,6 +158,35 @@ def write_entry():
         pending.replace(ENTRY)
 
 
+def managed_appearance(requested):
+    if requested != 'preserve':
+        return requested
+    current = DESKTOP / 'current'
+    if current.is_symlink() and SLOT.fullmatch(str(current.readlink())):
+        metadata = read(current / 'integration.json')
+        if metadata.get('appearance') == 'starrynight':
+            return 'starrynight'
+    return 'original'
+
+
+def install_starrynight(config):
+    pins = read(PAYLOAD / 'appearance.json')
+    revision = pins['revision']
+    if not re.fullmatch(r'[a-f0-9]{40}', revision):
+        raise RuntimeError('The StarryNight theme revision is invalid.')
+    folder = config / 'Themes/SpotLabs-StarryNight'
+    folder.mkdir(parents=True)
+    for name in ('color.ini', 'theme.js', 'user.css'):
+        url = f'https://raw.githubusercontent.com/spicetify/spicetify-themes/{revision}/StarryNight/{name}'
+        with urllib.request.urlopen(url, timeout=20) as source:
+            if source.geturl() != url:
+                raise RuntimeError('The pinned StarryNight theme redirected outside its origin.')
+            data = source.read(2 * 1024**2)
+        if hashlib.sha256(data).hexdigest() != pins['files'][name].lower():
+            raise RuntimeError(f'The StarryNight archive did not match the verified {name} digest.')
+        (folder / name).write_bytes(data)
+
+
 def attach(args, apt, policy):
     version = args.version or (policy['linuxCandidate'] if args.preview else None)
     if version is None and Path(apt['DPKG']).is_file():
@@ -162,6 +194,7 @@ def attach(args, apt, policy):
     if version is None or (version not in policy['linuxApproved'] and not (args.preview and version == policy['linuxCandidate'])):
         raise RuntimeError('Select an exact approved vendor Spotify version, or explicitly enable the pinned Linux preview.')
     connection = settings()
+    appearance = managed_appearance(args.appearance)
     pins = read(PAYLOAD / 'dependencies.json')
     name = 'desktop-' + uuid.uuid4().hex
     slot = DESKTOP / name
@@ -185,6 +218,8 @@ def attach(args, apt, policy):
             config = slot / 'spicetify-config'
             binary = install_addons(slot, tools, config)
             configure_client(config, policy, version, connection)
+            if appearance == 'starrynight':
+                install_starrynight(config)
             env = dict(os.environ, SPICETIFY_CONFIG=str(config), XDG_CONFIG_HOME=str(PROFILE / 'config'))
             log = STATE / 'spotify-desktop-setup.log'
             if log.is_symlink():
@@ -195,11 +230,15 @@ def attach(args, apt, policy):
                     'home_config', '0', 'experimental_features', '0', **options)
                 for app in ('local-hifi', 'marketplace'):
                     run(binary, 'config', 'custom_apps', app, **options)
+                if appearance == 'starrynight':
+                    run(binary, 'config', 'current_theme', 'SpotLabs-StarryNight', 'color_scheme', 'Base',
+                        'inject_css', '1', 'replace_colors', '1', 'inject_theme_js', '1', **options)
                 run(binary, '-n', 'backup', 'apply', **options)
             for app in ('local-hifi', 'marketplace'):
                 if not (slot / f'spotify/Apps/xpui/spicetify-routes-{app}.js').is_file():
                     raise RuntimeError(f'Spicetify did not register {app}.')
-            (slot / 'integration.json').write_text(json.dumps({'release': policy['release'], 'spotify': version, 'port': connection['Port']}))
+            (slot / 'integration.json').write_text(json.dumps({'release': policy['release'], 'spotify': version,
+                                                               'port': connection['Port'], 'appearance': appearance}))
             write_entry()
             link = tools / 'current'
             link.symlink_to(name, target_is_directory=True)
@@ -270,6 +309,7 @@ def main():
     parser.add_argument('--consent', action='store_true')
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--version')
+    parser.add_argument('--appearance', choices=('preserve', 'original', 'starrynight'), default='preserve')
     for name in ('package', 'spicetify', 'marketplace'):
         parser.add_argument('--' + name, type=Path)
     args = parser.parse_args()

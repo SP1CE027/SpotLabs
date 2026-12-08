@@ -4,6 +4,7 @@ archive=$1
 package=$2
 spicetify=$3
 marketplace=$4
+appearance=${5:-original}
 workspace=$(mktemp -d -t spotlabs-desktop.XXXXXXXXXX)
 finished=0
 backend=''
@@ -27,10 +28,14 @@ grep -q 'ready on loopback' "$XDG_STATE_HOME/spotlabs/backend.log"
 kill "$backend"
 wait "$backend" || :
 backend=''
-python3 -I -B "$app/current/spotlabs-desktop.py" attach --consent --preview --package "$package" --spicetify "$spicetify" --marketplace "$marketplace"
+python3 -I -B "$app/current/spotlabs-desktop.py" attach --consent --preview --package "$package" --spicetify "$spicetify" --marketplace "$marketplace" --appearance "$appearance"
 test -f "$XDG_DATA_HOME/applications/spotlabs.desktop"
 test -f "$app/spotify-desktop/current/spotify/Apps/xpui/spicetify-routes-local-hifi.js"
 test -f "$app/spotify-desktop/current/spotify/Apps/xpui/spicetify-routes-marketplace.js"
+if [ "$appearance" = starrynight ]; then
+    test -f "$app/spotify-desktop/current/spicetify-config/Themes/SpotLabs-StarryNight/user.css"
+    grep -qi '^current_theme[[:space:]]*=[[:space:]]*SpotLabs-StarryNight' "$app/spotify-desktop/current/spicetify-config/config-xpui.ini"
+fi
 export SPOTLABS_FIXTURE_APP="$app" SPOTLABS_FIXTURE_DIR="$workspace"
 timeout -k 3 45 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- sh -c '
   python3 -I -B "$SPOTLABS_FIXTURE_APP/current/spotlabs-desktop.py" launch >"$SPOTLABS_FIXTURE_DIR/window.log" 2>&1 &

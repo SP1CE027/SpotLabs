@@ -28,7 +28,7 @@ app="${XDG_DATA_HOME:-$HOME/.local/share}/spotlabs"
 python3 -I -B "$app/current/spotlabs-desktop.py" attach --consent --preview --version '1:1.3.4.258.gc60b10b0946a'
 ```
 
-The launcher installs SpotLabs and Marketplace into a private copy of the vendor package with a separate Spotify profile. It downloads the pinned DEB and Spicetify assets or accepts retained originals via `--package`, `--spicetify` and `--marketplace`. You can use `detach --consent` to remove the desktop entry and retain the separate profile. Debian uses `dpkg-deb`; Arch and CachyOS can use `bsdtar` without installing APT. Flatpak integration and an authenticated Wayland desktop pass remain open. [Maintenance](MAINTENANCE.md) · [Manual acceptance](MANUAL-ACCEPTANCE.md)
+The launcher installs SpotLabs and Marketplace into a private copy of the vendor package with a separate Spotify profile. It downloads the pinned DEB and Spicetify assets or accepts retained originals via `--package`, `--spicetify` and `--marketplace`. Use `--appearance starrynight` for the pinned StarryNight preset or `--appearance original` for Spotify's default appearance. Reattachment preserves the last SpotLabs-managed preset. You can use `detach --consent` to remove the desktop entry and retain the separate profile. Debian uses `dpkg-deb`; Arch and CachyOS can use `bsdtar` without installing APT. Flatpak integration and an authenticated Wayland desktop pass remain open. [Maintenance](MAINTENANCE.md) · [Manual acceptance](MANUAL-ACCEPTANCE.md)
 
 ## Startup and maintenance
 

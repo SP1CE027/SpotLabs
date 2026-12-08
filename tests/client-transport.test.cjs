@@ -224,6 +224,17 @@ test("collection duration and track position use independent formats", () => {
   assert.notEqual(bridge.playbackIcon(true), bridge.playbackIcon(false));
 });
 
+test("the artwork cache preference accepts only supported bounds", () => {
+  const {bridge} = setup();
+  assert.equal(bridge.snapshot().artworkCache, 1);
+  bridge.setArtworkCache(0);
+  assert.equal(bridge.snapshot().artworkCache, 0);
+  bridge.setArtworkCache(10);
+  assert.equal(bridge.snapshot().artworkCache, 0);
+  bridge.setArtworkCache(2);
+  assert.equal(bridge.snapshot().artworkCache, 2);
+});
+
 async function setupSliders() {
   class Element {
     constructor(selectors, parent) {

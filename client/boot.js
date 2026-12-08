@@ -7,7 +7,13 @@
   const artwork = new Map();
   const artworkRequests = new Map();
   let artworkBytes = 0;
-  let status = { state: null, library: { tracks: [], playlists: [] }, connected: false, error: "", hostBar: false };
+  const artworkLimits = [0, 4 * 1024 * 1024, 16 * 1024 * 1024];
+  let artworkCache = 1;
+  try {
+    const saved = localStorage.getItem("spotlabs:artwork-cache");
+    if (["0","1","2"].includes(saved)) artworkCache = Number(saved);
+  } catch {}
+  let status = { state: null, library: { tracks: [], playlists: [] }, connected: false, error: "", hostBar: false, artworkCache };
   let libraryView = status;
   let generation = 0;
   let queuedCommands = 0;
@@ -164,16 +170,28 @@
       download = request("art/" + path).then(response => response.blob()).then(blob => {
         artwork.set(path,blob);
         artworkBytes += blob.size;
-        while (artwork.size > 32 || artworkBytes > 4 * 1024 * 1024) {
-          const oldest = artwork.keys().next().value;
-          artworkBytes -= artwork.get(oldest).size;
-          artwork.delete(oldest);
-        }
+        trimArtwork();
         return blob;
       }).finally(() => artworkRequests.delete(path));
       artworkRequests.set(path,download);
     }
     return download.then(blob => URL.createObjectURL(blob));
+  }
+
+  function trimArtwork() {
+    while (artwork.size > artworkCache * 32 || artworkBytes > artworkLimits[artworkCache]) {
+      const oldest = artwork.keys().next().value;
+      artworkBytes -= artwork.get(oldest).size;
+      artwork.delete(oldest);
+    }
+  }
+
+  function setArtworkCache(value) {
+    if (!Number.isInteger(value) || value < 0 || value >= artworkLimits.length) return;
+    artworkCache = value;
+    try { localStorage.setItem("spotlabs:artwork-cache", String(value)); } catch {}
+    trimArtwork();
+    publish({artworkCache});
   }
 
   function clock(value) {
@@ -224,7 +242,7 @@
 
   window.LocalHiFi = Object.freeze({
     installation: installation && Object.freeze(installation),
-    command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
+    command, clock, collectionDuration, playbackIcon, readArtwork, setArtworkCache, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
     checkRelease: (installed, preview) => request("releases?" + new URLSearchParams({installed, preview})).then(response => response.json()),
     readHealth: () => request("health").then(response => response.json()),

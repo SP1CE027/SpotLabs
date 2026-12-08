@@ -38,6 +38,10 @@ foreach ($folder in 'client','docs','licenses') {
 foreach ($file in 'compatibility.json','dependencies.json','THIRD-PARTY.md') {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $payload
 }
+$revision = git -C $project rev-parse --verify HEAD
+if ($LASTEXITCODE -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'The package must identify its source revision.' }
+@{sourceRevision=$revision} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $payload 'build-info.json') -Encoding ascii
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'appearance.json') -Destination $payload
 if ($UpdatePublicKey) {
     $key = (Get-Content -LiteralPath $UpdatePublicKey -Raw).Trim()
     if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Expected a base64 Ed25519 public key.' }
@@ -58,7 +62,7 @@ $archive = Join-Path $Output "SpotLabs-$release-linux-x64$channelSuffix.tar.gz"
 if ($LASTEXITCODE) { throw 'Linux bundle creation failed.' }
 $hash = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
 $manifest = [ordered]@{
-    product='SpotLabs'; version=$release; architecture='linux-x64'; sourceRevision=(git -C $project rev-parse HEAD)
+    product='SpotLabs'; version=$release; architecture='linux-x64'; sourceRevision=$revision
     sourceDirty=[bool](git -C $project status --porcelain); releaseVerified=$verified; approvedSpotify=$approved
     support=$(if ($verified) { 'verified' } else { 'experimental' })
     channel=$(if ($verified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'experimental' })

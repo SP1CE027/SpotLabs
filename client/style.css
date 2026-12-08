@@ -9,6 +9,7 @@
   line-height: 1.45;
 }
 .lh-app * { box-sizing: border-box; }
+.lh-app.lh-solid-panels :is(.lh-sidebar,.lh-main) { background: var(--spice-main, #121212); }
 .lh-sidebar {
   background: rgba(255,255,255,.035);
   border-right: 1px solid rgba(255,255,255,.08);

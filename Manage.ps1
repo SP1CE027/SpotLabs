@@ -170,6 +170,7 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client'), [s
         spotifySupport = $support.Message
         spotifyType = Get-SpotifyInstallType $hostFile
         spicetify = ((& $spicetify -v) -join '').Trim()
+        marketplace = if ($MarketplaceSource) { $compatibility.marketplace }
     } | ConvertTo-Json -Compress
     $boot = $boot.Replace('/* SpotLabs installation metadata */ null', $installation)
     if (Test-Path -LiteralPath (Join-Path $client 'shell.js')) {

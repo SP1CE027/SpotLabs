@@ -10,7 +10,7 @@ import (
 func desktopMaintenanceCommand(action string) (*exec.Cmd, error) {
 	switch action {
 	case "spotify-status", "spotify-lock", "spotify-unlock", "spotify-install", "spotify-rollback", "spotify-recover",
-		"update-check", "update-install", "update-rollback", "update-recover", "repair", "reset-index", "logs":
+		"update-check", "update-install", "update-rollback", "update-recover", "appearance", "repair", "reset-index", "logs":
 		return platformMaintenanceCommand(action)
 	default:
 		return nil, errors.New("unknown desktop maintenance action")

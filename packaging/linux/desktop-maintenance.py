@@ -1,6 +1,7 @@
 """Run the selected SpotLabs maintenance operation in a native terminal."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import runpy
@@ -47,7 +48,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('spotify-status', 'spotify-lock', 'spotify-unlock', 'spotify-install',
                                            'spotify-rollback', 'spotify-recover', 'update-check', 'update-install',
-                                           'update-rollback', 'update-recover', 'repair', 'reset-index', 'logs'))
+                                           'update-rollback', 'update-recover', 'appearance', 'repair', 'reset-index', 'logs'))
     action = parser.parse_args().action
     if os.geteuid() == 0:
         parser.error('Run maintenance as the SpotLabs desktop user.')
@@ -62,6 +63,13 @@ def main():
             spotlabs(action[7:])
         elif action == 'repair':
             invoke('manage-backend.py', 'repair')
+        elif action == 'appearance':
+            appearance = input('Choose StarryNight, Original or Preserve: ').strip().lower()
+            if appearance not in ('starrynight', 'original', 'preserve'):
+                raise RuntimeError('Choose an appearance from the list.')
+            desktop = HERE.parent / 'spotify-desktop/current/integration.json'
+            version = json.loads(desktop.read_text())['spotify']
+            invoke('spotlabs-desktop.py', 'attach', '--preview', '--consent', f'--version={version}', f'--appearance={appearance}')
         else:
             manager = runpy.run_path(str(HERE / 'manage-backend.py'))
             state = manager['STATE']
