@@ -42,8 +42,8 @@ def read(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
-def run(*command, **kwargs):
-    return subprocess.run(command, check=True, timeout=180, **kwargs)
+def run(*command, timeout=180, **kwargs):
+    return subprocess.run(command, check=True, timeout=timeout, **kwargs)
 
 
 class GithubRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,7 +85,7 @@ def install_addons(slot, tools, config):
         extracted = 0
         for member in archive:
             path = PurePosixPath(member.name)
-            if '..' in path.parts or not member.isfile() or (path.parts != ('spicetify',) and path.parts[:1] != ('jsHelper',)):
+            if '..' in path.parts or not member.isfile() or (path.parts not in (('spicetify',), ('css-map.json',)) and path.parts[:1] != ('jsHelper',)):
                 continue
             extracted += member.size
             if extracted > 50 * 1024**2:
@@ -233,7 +233,7 @@ def attach(args, apt, policy):
                 if appearance == 'starrynight':
                     run(binary, 'config', 'current_theme', 'SpotLabs-StarryNight', 'color_scheme', 'Base',
                         'inject_css', '1', 'replace_colors', '1', 'inject_theme_js', '1', **options)
-                run(binary, '-n', 'backup', 'apply', **options)
+                run(binary, '-n', 'backup', 'apply', timeout=360, **options)
             for app in ('local-hifi', 'marketplace'):
                 if not (slot / f'spotify/Apps/xpui/spicetify-routes-{app}.js').is_file():
                     raise RuntimeError(f'Spicetify did not register {app}.')
