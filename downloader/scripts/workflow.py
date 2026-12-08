@@ -266,7 +266,7 @@ def run_downloads(library, playlist, tasks, profile, settings, stop, log, dashbo
     throttle_seen = set()
     pause = None
     refreshes = 0
-    dashboard.auth_label = 'Firefox cookies present' if profile else 'No browser authentication'
+    dashboard.auth_label = 'Firefox session selected' if profile else 'No browser authentication'
     log.write('Batch 1 opened. Every dispatched yt-dlp process reads its own Firefox cookies.' if profile
               else 'Browser cookies were not loaded.', 'authentication.log')
     log.summary({'playlist': playlist['title'], 'state': 'running', 'queued': len(waiting), 'started': True})
@@ -322,7 +322,7 @@ def run_downloads(library, playlist, tasks, profile, settings, stop, log, dashbo
                 selection = getattr(problem, 'source', None) or details.get('selection')
                 if selection and not upgrade:
                     track['last_selection'] = selection
-                if code in ('auth', 'access') and not retried:
+                if code in ('auth', 'access') and profile and not retried:
                     if not upgrade:
                         track['status'] = 'pending'
                         library.put_track(playlist['id'], track)
@@ -464,22 +464,29 @@ def process_playlist(library, pid, url, mode, settings, stop, queue_position=(1,
                                 and track not in tasks)
             dashboard.expected += other_pending
         summary = report(library, playlist, dashboard, log, refreshes, paused, mode == 'upgrade')
+        library.save_download_result(pid, playlist['title'], mode, 'paused' if paused else summary['status'],
+                                     summary['verified'], summary['failed_or_unavailable'], summary['pending'])
         if event:
             event('playlist-result', {'id': pid, 'status': summary['status'], 'message': paused or ''})
         return 'paused' if paused else summary['status']
     except Failure as error:
         log.write(str(error), 'errors.log')
         log.summary({'playlist_id': pid, 'status': 'paused', 'reason': str(error)})
+        playlist = library.playlist(pid)
+        library.save_download_result(pid, playlist['title'] if playlist else pid, mode,
+                                     'paused' if error.code == 'cancelled' else 'error')
         print(f'\n{error}\nLogs  {log.path}')
         if event:
             event('playlist-result', {'id': pid, 'status': 'error', 'message': str(error)})
         return 'partial' if error.code == 'unavailable' else 'paused'
 
 
-def verify_library(library, stop):
-    good, missing, repaired = 0, 0, 0
+def verify_library(library, stop, playlist=None):
+    good, missing, repairs = 0, 0, 0
     print('Verifying tracked audio files.')
-    for playlist in library.playlists():
+    for playlist in (playlist,) if playlist else library.playlists():
+        if stop.is_set():
+            break
         for track in library.tracks(playlist['id']):
             if stop.is_set():
                 break
@@ -499,7 +506,8 @@ def verify_library(library, stop):
                     break
                 track.update(verified=False, status='failed', failure_code='verification', failure=str(error))
                 missing += not path.exists()
-                repaired += 1
+                repairs += 1
                 print(f'{playlist["title"]} / {track["title"]} | Queued for repair')
             library.put_track(playlist['id'], track)
-    print(f'Verified {good} | Missing {missing} | Queued for repair {repaired}')
+    print(f'Verified {good} | Missing {missing} | Queued for repair {repairs}')
+    return {'verified': good, 'missing': missing, 'needsRepair': repairs}

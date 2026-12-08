@@ -8,7 +8,7 @@ On Windows x64, use PowerShell 7 and Node.js for development checks. The build d
 ./packaging/Build-Release.ps1
 ~~~
 
-Artifacts are written to dist. Use -Cache, -Output or -Compiler to override the build locations. The installer includes a prebuilt backend, frontend and maintenance scripts. It downloads Spicetify, libmpv and FFmpeg from verified upstream binaries during setup.
+Artifacts are written to `dist`. Use `-Cache`, `-Output` or `-Compiler` to override the build locations. The unsigned installer includes a prebuilt backend, frontend and maintenance scripts. It prepares pinned Spicetify, Marketplace, libmpv, FFmpeg and the downloader tools during online setup. Builds without release approval carry `-preview` in their Windows filenames.
 
 Run the Windows startup checks against the compiled bundle to exercise Windows PowerShell 5.1, native dependency loading, simultaneous installations in isolated data directories, and startup error reporting.
 
@@ -34,6 +34,14 @@ Extract the ZIP to a folder you will keep and use Windows PowerShell:
 
 Use -MusicRoot to choose another folder or -Action Remove to undo the integration. The EXE also registers the Start menu entry and Windows uninstaller.
 
+The development preview for signed Win32 Spotify `1.3.12.2781` requires explicit opt-in. Use the compatibility checkbox in the EXE or pass `-PreviewSpotifyVersion 1.3.12.2781` to the ZIP installer. The installer checks both the Local Music and Marketplace routes on an isolated copy before applying the preview.
+
+## Linux runtime
+
+Build the Linux archive with `./packaging/Build-Linux.ps1`. Extract it and run `sh install-backend.sh check` followed by `sh install-backend.sh install`. The check lists missing system tools. The installer uses per-user XDG locations and the `run-backend.sh` path it reports. Use its `repair`, `rollback`, and `remove` commands for maintenance. Linux packages remain experimental while the compatibility manifest has no approved Linux Spotify host.
+
+On a Linux test machine with FFmpeg, libmpv, ALSA, Python and D-Bus, run `dbus-run-session -- python3 -I -B tests/test_linux_bundle.py <archive>` as a standard user. This exercises an isolated package with generated audio. The graphical Spotify integration has its own release checks.
+
 ## Recovery and releases
 
 The launcher lives under %LOCALAPPDATA%/SpotLabs. The previous runtime location, %LOCALAPPDATA%/SpotifyLocalHiFi, still holds local settings and recovery snapshots. Rerun setup for repair. After a Spotify update, compatibility.json controls which builds can be patched.
@@ -42,4 +50,4 @@ Setup chooses an available loopback port and verifies the identity and audio rea
 
 Run the EXE again to access the repair, launch, and uninstall options. [Setup maintenance screen](https://github.com/SP1CE027/SpotLabs/blob/main/assets/screenshots/installer/02-maintenance.jpg)
 
-Test fresh setup, upgrade, rollback, both playback modes, and appearance on the current signed Spotify Desktop before releasing a new version. Commit the tested state, push an approved tag and dispatch the release workflow against that tag. It creates a draft for download and checksum verification before publication.
+Test fresh setup, upgrade, rollback, both playback modes, Marketplace and appearance before releasing a new version. Review the [verification ledger](FEATURE-VERIFICATION.md) and use the exact tested commit for approved artifacts. Only after approval, push the authorized source, tag that commit and dispatch the release workflow against the tag. It reads the notes for that version and prepares a draft for artifact verification. Keep existing public tags and binaries intact.

@@ -197,15 +197,27 @@ func (p *Player) state() State {
 	return state
 }
 
-func (p *Player) start(id string, position float64, paused, recoverOutput bool) error {
+func (p *Player) checkedTrack(id string) (Track, error) {
 	track, ok := p.lib.track(id)
 	if !ok {
-		return errors.New("track is no longer in the library")
+		return Track{}, errors.New("track is no longer in the library")
 	}
 	info, err := p.lib.checkedMusicPath(track.path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != track.Size || info.ModTime().UnixNano() != track.Modified {
-		return errors.New("track changed on disk; wait for the library to update")
+		return Track{}, errors.New("track changed on disk; wait for the library to update")
 	}
+	return track, nil
+}
+
+func (p *Player) start(id string, position float64, paused, recoverOutput bool) error {
+	track, err := p.checkedTrack(id)
+	if err != nil {
+		return err
+	}
+	return p.startTrack(track, position, paused, recoverOutput)
+}
+
+func (p *Player) startTrack(track Track, position float64, paused, recoverOutput bool) error {
 	p.device, p.exclusive = p.saved.Device, platformExclusive && p.saved.Exclusive
 	if !recoverOutput {
 		p.retry = 0
@@ -245,8 +257,8 @@ func (p *Player) start(id string, position float64, paused, recoverOutput bool) 
 	}
 	p.entry = int64(p.mpv.number("playlist/0/id"))
 	p.fileLoaded = false
-	p.listening.begin(track, position, recoverOutput || (p.active.ID == id && position > 0))
-	p.saved.Current, p.saved.Position = id, position
+	p.listening.begin(track, position, recoverOutput || (p.active.ID == track.ID && position > 0))
+	p.saved.Current, p.saved.Position = track.ID, position
 	p.ended = false
 	p.active, p.loading, p.started = track, true, time.Now()
 	p.lastSeen = time.Now()
@@ -283,7 +295,9 @@ func (p *Player) stop() error {
 
 func (p *Player) next(automatic bool) error {
 	if automatic && p.saved.Repeat == "one" && p.active.ID != "" {
-		return p.start(p.active.ID, 0, false, false)
+		if track, err := p.checkedTrack(p.active.ID); err == nil {
+			return p.startTrack(track, 0, false, false)
+		}
 	}
 	previous := p.saved.Current
 	removedUnavailable := false
@@ -292,8 +306,9 @@ func (p *Player) next(automatic bool) error {
 		if p.saved.Shuffle && p.saved.Priority == 0 {
 			index = rand.IntN(len(p.saved.Queue))
 		}
-		next := p.saved.Queue[index]
-		if _, ok := p.lib.track(next); !ok {
+		// A deleted or replaced file can remain indexed until the watcher reconciles it.
+		track, err := p.checkedTrack(p.saved.Queue[index])
+		if err != nil {
 			p.removeQueued(index)
 			removedUnavailable = true
 			continue
@@ -307,7 +322,7 @@ func (p *Player) next(automatic bool) error {
 				p.saved.Queue = append(p.saved.Queue, previous)
 			}
 		}
-		if err := p.start(next, 0, false, false); err != nil {
+		if err := p.startTrack(track, 0, false, false); err != nil {
 			p.saved.Queue, p.saved.Previous, p.saved.Priority = savedQueue, savedPrevious, savedPriority
 			if removedUnavailable {
 				p.persist()
@@ -318,7 +333,9 @@ func (p *Player) next(automatic bool) error {
 	}
 	if automatic {
 		if p.saved.Repeat == "all" && p.active.ID != "" {
-			return p.start(p.active.ID, 0, false, false)
+			if track, err := p.checkedTrack(p.active.ID); err == nil {
+				return p.startTrack(track, 0, false, false)
+			}
 		}
 		p.active, p.loading, p.saved.Position = Track{}, false, 0
 		p.ended = true

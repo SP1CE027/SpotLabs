@@ -7,10 +7,14 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $release = $compatibility.release
-if ($release -notmatch '^v\d+(?:\.\d+){0,2}-dev$') { throw 'This command packages the development Linux backend.' }
+if ($release -notmatch '^v\d+(?:\.\d+){0,2}(?:-dev)?$') { throw 'Invalid package version.' }
+$approved = @($compatibility.linuxApproved | Where-Object { $_ })
+$verified = $compatibility.releaseVerified -eq $true -and $approved.Count -gt 0
+$channelSuffix = if ($verified -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
 $Output = (New-Item -ItemType Directory -Path $Output -Force).FullName
 $payload = (New-Item -ItemType Directory -Path (Join-Path $Output ('stage-' + [guid]::NewGuid().ToString('N')))).FullName
 $binary = (New-Item -ItemType Directory -Path (Join-Path $payload 'bin')).FullName
+$previous = @{GOTOOLCHAIN=$env:GOTOOLCHAIN; GOOS=$env:GOOS; GOARCH=$env:GOARCH; CGO_ENABLED=$env:CGO_ENABLED}
 Push-Location (Join-Path $project 'backend')
 try {
     $env:GOTOOLCHAIN = 'local'
@@ -21,7 +25,10 @@ try {
     if ($LASTEXITCODE) { throw 'Go mod verification failed.' }
     & $Go build -mod=readonly -trimpath -ldflags '-buildid=' -o (Join-Path $binary 'spotlabs-backend') .
     if ($LASTEXITCODE) { throw 'Linux backend build failed.' }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+}
 
 foreach ($folder in 'client','docs','licenses') {
     Copy-Item -LiteralPath (Join-Path $project $folder) -Destination $payload -Recurse
@@ -29,21 +36,30 @@ foreach ($folder in 'client','docs','licenses') {
 foreach ($file in 'compatibility.json','THIRD-PARTY.md') {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $payload
 }
-foreach ($file in 'install-backend.sh','run-backend.sh') {
+foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py') {
     $source = Join-Path $PSScriptRoot "linux/$file"
     $lf = [IO.File]::ReadAllText($source).Replace([string]([char]13)+[char]10,[string][char]10)
     [IO.File]::WriteAllText((Join-Path $payload $file),$lf,[Text.UTF8Encoding]::new($false))
 }
-$archive = Join-Path $Output "SpotLabs-$release-linux-x64.tar.gz"
-& tar -czf $archive -C $payload .
+foreach ($directory in 'scripts','scripts/plugins/music-local/yt_dlp_plugins/extractor','scripts/plugins/music-local/yt_dlp_plugins/postprocessor') {
+    $destination = (New-Item -ItemType Directory -Path (Join-Path $payload "downloader/$directory") -Force).FullName
+    Get-ChildItem -LiteralPath (Join-Path $project "downloader/$directory") -File -Filter '*.py' |
+        Copy-Item -Destination $destination
+}
+$archive = Join-Path $Output "SpotLabs-$release-linux-x64$channelSuffix.tar.gz"
+& tar --format=ustar -czf $archive -C $payload .
 if ($LASTEXITCODE) { throw 'Linux bundle creation failed.' }
 $hash = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
-"$hash  $(Split-Path $archive -Leaf)" | Set-Content -LiteralPath (Join-Path $Output 'SHA256SUMS.txt') -Encoding ascii
 $manifest = [ordered]@{
     product='SpotLabs'; version=$release; architecture='linux-x64'; sourceRevision=(git -C $project rev-parse HEAD)
-    sourceDirty=[bool](git -C $project status --porcelain); releaseVerified=$false; approvedSpotify=@()
+    sourceDirty=[bool](git -C $project status --porcelain); releaseVerified=$verified; approvedSpotify=$approved
+    support=$(if ($verified) { 'verified' } else { 'experimental' })
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     artifact=@{name=(Split-Path $archive -Leaf);bytes=(Get-Item -LiteralPath $archive).Length;sha256=$hash}
 }
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Output 'release-manifest.json') -Encoding utf8
-Write-Host "Linux development backend built at $archive"
+$metadata = Join-Path $Output 'release-manifest.json'
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metadata -Encoding utf8
+$metadataHash = (Get-FileHash -LiteralPath $metadata).Hash.ToLowerInvariant()
+@("$hash  $(Split-Path $archive -Leaf)", "$metadataHash  $(Split-Path $metadata -Leaf)") |
+    Set-Content -LiteralPath (Join-Path $Output 'SHA256SUMS.txt') -Encoding ascii
+Write-Host "Linux $($manifest.support) bundle built at $archive"

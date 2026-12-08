@@ -3,7 +3,8 @@ function Test-SpotLabsPreview {
         [Parameter(Mandatory)][string]$Spicetify,
         [Parameter(Mandatory)][string]$SpotifyDirectory,
         [Parameter(Mandatory)][string]$Client,
-        [string]$BackupRoot
+        [string]$BackupRoot,
+        [string]$MarketplaceSource
     )
 
     $Spicetify = (Resolve-Path -LiteralPath $Spicetify).Path
@@ -64,6 +65,11 @@ function Test-SpotLabsPreview {
         if ($LASTEXITCODE) { throw 'Could not configure an isolated Spotify test.' }
         & $Spicetify config custom_apps local-hifi | Out-Null
         if ($LASTEXITCODE) { throw 'Could not configure the SpotLabs app route.' }
+        if ($MarketplaceSource) {
+            Copy-SpotLabsMarketplace $MarketplaceSource (Split-Path $isolatedConfig -Parent)
+            & $Spicetify config custom_apps marketplace | Out-Null
+            if ($LASTEXITCODE) { throw 'Could not configure the isolated Marketplace route.' }
+        }
         # Windows PowerShell represents redirected native stderr as error records.
         $apply = & {
             $ErrorActionPreference = 'Continue'
@@ -78,11 +84,16 @@ function Test-SpotLabsPreview {
             exitCode=$exitCode
             hostSnapshotExtracted=($result -match 'Finished extracting V8 snapshot blob')
             customAppRoute=(Test-Path -LiteralPath (Join-Path $appsCopy 'xpui/spicetify-routes-local-hifi.js'))
+            marketplaceRoute=(Test-Path -LiteralPath (Join-Path $appsCopy 'xpui/spicetify-routes-marketplace.js'))
+            marketplaceExtension=(Test-Path -LiteralPath (Join-Path $appsCopy 'xpui/extensions/marketplace/extension.js'))
             customAppMismatch=($result -match 'Spotify version mismatch|Cannot find symbol for Custom app')
             liveVerification=$false
         }
         if ($exitCode -or !$evidenceObject.hostSnapshotExtracted -or !$evidenceObject.customAppRoute -or $evidenceObject.customAppMismatch) {
             throw 'The isolated Spotify custom app check failed. Spotify can still launch with its existing setup.'
+        }
+        if ($MarketplaceSource -and (!$evidenceObject.marketplaceRoute -or !$evidenceObject.marketplaceExtension)) {
+            throw 'The isolated Spotify Marketplace route or extension check failed.'
         }
         return [pscustomobject]$evidenceObject
     } finally {

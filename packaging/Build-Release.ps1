@@ -7,7 +7,9 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $release = $compatibility.release
-if ($release -notmatch '^v\d+(?:\.\d+){0,2}(?:-dev)?$') { throw 'Invalid package version.' }
+if ($release -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Invalid package version.' }
+$windowsVersion = "$($Matches[1]).0"
+$artifactVersion = if ($compatibility.releaseVerified -eq $true) { $release } else { "$release-preview" }
 $Output = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $Cache = (New-Item -ItemType Directory -Force -Path $Cache).FullName
 if (!$Compiler) {
@@ -33,7 +35,7 @@ foreach ($folder in 'client','docs','licenses') {
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Preview.ps1','Update-Downloader.ps1') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'
@@ -46,13 +48,13 @@ foreach ($directory in 'scripts','scripts/plugins/music-local/yt_dlp_plugins/ext
 Copy-Item -LiteralPath (Join-Path $Cache 'bundle/LocalHiFi.exe') -Destination (Join-Path $payload 'bin')
 $payloadZip = Join-Path $work 'SpotLabs-payload.zip'
 Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $payloadZip
-Copy-Item -LiteralPath $payloadZip -Destination (Join-Path $Output ('SpotLabs-' + $release + '.zip')) -Force
+Copy-Item -LiteralPath $payloadZip -Destination (Join-Path $Output "SpotLabs-$artifactVersion.zip") -Force
 $previewArgs = @()
-if ($compatibility.windowsCandidate -and $compatibility.releaseVerified -eq $false -and $release.EndsWith('-dev')) {
+if ($compatibility.windowsCandidate -and $compatibility.releaseVerified -eq $false) {
     if ($compatibility.windowsCandidate -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid preview Spotify version.' }
     $previewArgs = @("/DPreviewSpotifyVersion=$($compatibility.windowsCandidate)")
 }
-$compilerLog = & $Compiler @previewArgs "/DPayload=$payload" "/DPayloadZip=$payloadZip" "/DArtwork=$(Join-Path $project 'assets')" "/DOutputPath=$Output" "/DProductVersion=$release" (Join-Path $PSScriptRoot 'SpotLabs.iss')
+$compilerLog = & $Compiler @previewArgs "/DPayload=$payload" "/DPayloadZip=$payloadZip" "/DArtwork=$(Join-Path $project 'assets')" "/DOutputPath=$Output" "/DProductVersion=$artifactVersion" "/DWindowsVersion=$windowsVersion" (Join-Path $PSScriptRoot 'SpotLabs.iss')
 $compilerLog | Write-Host
 if ($LASTEXITCODE -ne 0) { throw 'SpotLabs setup compilation failed.' }
 if (($compilerLog -join "`n") -notmatch 'Inno Setup 6\.7\.3\b') { throw 'Expected Inno Setup 6.7.3 compiler engine.' }
@@ -62,13 +64,14 @@ Copy-Item -LiteralPath (Join-Path $project 'THIRD-PARTY.md') -Destination $notic
 foreach ($license in Get-ChildItem -LiteralPath (Join-Path $project 'licenses') -File) {
     Add-Content -LiteralPath $notices -Value ("`n" + $license.Name + "`n" + (Get-Content -LiteralPath $license.FullName -Raw))
 }
-$artifacts = foreach ($name in "SpotLabs-$release.exe","SpotLabs-$release.zip",'THIRD-PARTY-NOTICES.txt') {
+$artifacts = foreach ($name in "SpotLabs-$artifactVersion.exe","SpotLabs-$artifactVersion.zip",'THIRD-PARTY-NOTICES.txt') {
     $file = Get-Item -LiteralPath (Join-Path $Output $name)
     [ordered]@{name=$name; bytes=$file.Length; sha256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()}
 }
 $commit = git -C $project rev-parse --verify HEAD 2>$null
 $manifest = [ordered]@{
-    product='SpotLabs'; version=$release; architecture='windows-x64'; sourceRevision=$commit
+    product='SpotLabs'; version=$release; artifactVersion=$artifactVersion; windowsVersion=$windowsVersion
+    architecture='windows-x64'; sourceRevision=$commit
     sourceDirty=[bool](git -C $project status --porcelain); signing='unsigned'; releaseVerified=$compatibility.releaseVerified
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     supportedSpotify=$compatibility.supportedSpotify; compiler=$compilerVersion
@@ -79,4 +82,4 @@ $manifest = [ordered]@{
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $Output 'release-manifest.json')
 $withManifest = $artifacts + @(@{name='release-manifest.json'; sha256=(Get-FileHash (Join-Path $Output 'release-manifest.json')).Hash.ToLowerInvariant()})
 $withManifest | ForEach-Object { "$($_.sha256)  $($_.name)" } | Set-Content -Encoding ascii (Join-Path $Output 'SHA256SUMS.txt')
-Write-Host "SpotLabs $release release files are in $Output."
+Write-Host "SpotLabs $artifactVersion packages are in $Output."

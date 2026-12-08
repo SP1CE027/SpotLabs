@@ -1,9 +1,17 @@
+function Get-SpotLabsSpicetifyDirectory {
+    if ($env:SPICETIFY_CONFIG) { return [IO.Path]::GetFullPath($env:SPICETIFY_CONFIG) }
+    return Join-Path $env:APPDATA 'spicetify'
+}
+
 function Find-SpotifyDesktop {
     $paths = @((Join-Path $env:APPDATA 'Spotify/Spotify.exe'))
-    $ini = Join-Path $env:APPDATA 'spicetify/config-xpui.ini'
+    $ini = Join-Path (Get-SpotLabsSpicetifyDirectory) 'config-xpui.ini'
     if (Test-Path -LiteralPath $ini) {
         $setting = Select-String -LiteralPath $ini -Pattern '^\s*spotify_path\s*=' | Select-Object -First 1
-        if ($setting) { $paths += Join-Path (($setting.Line -split '=', 2)[1].Trim()) 'Spotify.exe' }
+        if ($setting) {
+            $configured = ($setting.Line -split '=', 2)[1].Trim()
+            if ($configured) { $paths += Join-Path $configured 'Spotify.exe' }
+        }
     }
     $paths += @(Get-Process -Name Spotify -ErrorAction SilentlyContinue | ForEach-Object Path)
     foreach ($root in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Spotify.exe',
@@ -39,7 +47,7 @@ function Get-SpotifyCompatibility($File, $Compatibility, [string]$PreviewSpotify
     [version]$installed = $null
     $supported = $reported -in $Compatibility.supportedSpotify
     $candidate = !$supported -and $Compatibility.releaseVerified -eq $false -and
-        $Compatibility.release -match '-dev$' -and $Compatibility.windowsCandidate -and
+        $Compatibility.windowsCandidate -and
         $reported -ceq $Compatibility.windowsCandidate
     $preview = $candidate -and $PreviewSpotifyVersion -ceq $reported
     $state = if ($supported) { 'supported' }

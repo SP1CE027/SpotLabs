@@ -33,6 +33,11 @@ def tool(name):
     candidate = shutil.which(base)
     return Path(candidate).absolute() if candidate else BIN / base
 
+
+def is_redirected(path):
+    return path.is_symlink() or (WINDOWS and path.is_junction())
+
+
 STATE = ROOT / 'state'
 LOG = ROOT / 'logs' / 'updates.log'
 CACHE = ROOT / 'cache' / 'releases'
@@ -52,6 +57,7 @@ PACKAGES = (
     ('denoland/deno', 'deno-x86_64-pc-windows-msvc.zip', 'deno-x86_64-pc-windows-msvc.zip.sha256sum', ('deno.exe',)),
     ('aria2/aria2', r'aria2-[\d.]+-win-64bit-build\d+\.zip', None, ('aria2c.exe',)),
 )
+GUI_PACKAGES = (PACKAGES[0], PACKAGES[2])
 PYTHON_VERSION = '3.14.10'
 MUTAGEN_VERSION = '1.47.0'
 
@@ -207,8 +213,8 @@ def check_extractor():
     plugins = SOURCE_ROOT / 'scripts' / 'plugins'
     if not plugins.is_dir():
         return
-    args = [BIN / 'yt-dlp.exe', '--ignore-config', '--no-plugin-dirs', '--plugin-dirs', plugins,
-            '--no-js-runtimes', '--js-runtimes', f'deno:{BIN / "deno.exe"}', '--simulate', '--verbose',
+    args = [tool('yt-dlp'), '--ignore-config', '--no-plugin-dirs', '--plugin-dirs', plugins,
+            '--no-js-runtimes', '--js-runtimes', f'deno:{tool("deno")}', '--simulate', '--verbose',
             '--print', 'playlist:MD_AUTH %(title)s', '--', 'music-downloader:firefox']
     env = os.environ.copy()
     env.pop('YTDLP_NO_PLUGINS', None)
@@ -220,11 +226,34 @@ def check_extractor():
         raise RuntimeError('The updated extractor failed its offline Deno, EJS, or plugin check.')
 
 
+def latest_release(repo):
+    return json.loads(fetch(f'https://api.github.com/repos/{repo}/releases/latest'))
+
+
+def available_updates():
+    installed = installed_versions()
+    repos = [package[0] for package in GUI_PACKAGES]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(repos)) as pool:
+        releases = list(pool.map(latest_release, repos))
+    updates = {}
+    for package, release in zip(GUI_PACKAGES, releases):
+        _, asset_pattern, _, (binary,) = package
+        offered = re.fullmatch(r'v?(\d+(?:\.\d+){2,3})', release.get('tag_name', ''))
+        if not offered or not any(re.fullmatch(asset_pattern, asset.get('name', '')) for asset in release.get('assets', [])):
+            raise RuntimeError(f'Official release metadata for {binary} is incomplete.')
+        current = re.match(r'(?:deno )?v?(\d+(?:\.\d+){2,3})', installed.get(binary) or '')
+        current_version = tuple(map(int, current[1].split('.'))) if current else ()
+        remote_version = tuple(map(int, offered[1].split('.')))
+        if remote_version > current_version:
+            updates[binary] = offered[1]
+    return installed, updates
+
+
 def latest_package(package, staging, installed, force):
     repo, asset_pattern, sums_name, binaries = package
     if not force and all(installed_matches(BIN / name, installed) for name in binaries):
         return None
-    release = json.loads(fetch(f'https://api.github.com/repos/{repo}/releases/latest'))
+    release = latest_release(repo)
     assets = {asset['name']: asset for asset in release['assets']}
     name = next(name for name in assets if re.fullmatch(asset_pattern, name))
     asset = assets[name]
@@ -309,7 +338,7 @@ def recover_update():
     if not re.fullmatch(r'dependencies-[0-9-]+', backup_name):
         raise RuntimeError('Invalid dependency backup name.')
     backup = ROOT / 'backups' / backup_name
-    if not backup.is_dir() or backup.is_symlink() or backup.is_junction():
+    if not backup.is_dir() or is_redirected(backup):
         raise RuntimeError('The dependency backup directory is invalid.')
     for name, present in journal['binaries'].items():
         if name not in TOOLS:
@@ -405,7 +434,7 @@ def commit_dependency_update(staging, installed, records):
     for name, record in records.items():
         log(f'{name}: {record["version"]} ({record["verification"]})')
     for old in sorted((ROOT / 'backups').glob('dependencies-*'), reverse=True)[3:]:
-        if not old.is_symlink() and not old.is_junction() and old.resolve().parent == (ROOT / 'backups').resolve():
+        if not is_redirected(old) and old.resolve().parent == (ROOT / 'backups').resolve():
             shutil.rmtree(old)
 
 
@@ -422,7 +451,7 @@ def rollback_dependency_update():
             or old.keys() - TOOLS.keys() or not re.fullmatch(r'dependencies-[0-9-]+', name)):
         raise RuntimeError('The downloader rollback record is invalid.')
     backup = ROOT / 'backups' / name
-    if not backup.is_dir() or backup.is_symlink() or backup.is_junction():
+    if not backup.is_dir() or is_redirected(backup):
         raise RuntimeError('The prior downloader tools could not be found.')
     # Verify both sides before writing the rollback transaction.
     for tool_name in old:
@@ -510,8 +539,8 @@ def ensure_dependencies(force=False, bootstrap=False, with_firefox=True):
     with tempfile.TemporaryDirectory(prefix='update-', dir=ROOT / 'temp') as folder:
         staging = Path(folder)
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            futures = [pool.submit(latest_package, package, staging, installed, force) for package in PACKAGES
-                       if with_firefox or package[0] in ('yt-dlp/yt-dlp-nightly-builds', 'denoland/deno')]
+            packages = PACKAGES if with_firefox else GUI_PACKAGES
+            futures = [pool.submit(latest_package, package, staging, installed, force) for package in packages]
             runtime_future = pool.submit(install_runtime, staging) if bootstrap else None
             for future in futures:
                 result = future.result()

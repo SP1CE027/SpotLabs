@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$SpotifyDirectory,
     [Parameter(Mandatory)][string]$NativeArchiveCache,
     [Parameter(Mandatory)][string]$DownloaderArchiveCache,
-    [switch]$ExpectRollback
+    [switch]$ExpectRollback,
+    [switch]$CheckAppearancePreservation
 )
 $ErrorActionPreference = 'Stop'
 $Zip = (Resolve-Path -LiteralPath $Zip).Path
@@ -65,11 +66,18 @@ try {
         }
     }
     $components = Get-Content -LiteralPath (Join-Path $payload 'dependencies.json') -Raw | ConvertFrom-Json
-    foreach ($component in 'spicetify','mpv','ffmpeg') {
+    foreach ($component in 'spicetify','mpv','ffmpeg','marketplace') {
         $archive = Split-Path -Leaf ([Uri]$components.$component.url).AbsolutePath
-        Copy-Item -LiteralPath (Join-Path $NativeArchiveCache $archive) -Destination (Split-Path -Parent $cache)
+        $archivePath = Join-Path $NativeArchiveCache $archive
+        if (Test-Path -LiteralPath $archivePath) {
+            Copy-Item -LiteralPath $archivePath -Destination (Split-Path -Parent $cache)
+        }
     }
     $localApp = Join-Path $env:SPICETIFY_CONFIG 'CustomApps/local-hifi'
+    $marketplace = Join-Path $env:SPICETIFY_CONFIG 'CustomApps/marketplace'
+    $marketplaceTheme = Join-Path $env:SPICETIFY_CONFIG 'Themes/marketplace/color.ini'
+    $marketplaceRoute = Join-Path $apps 'xpui/spicetify-routes-marketplace.js'
+    $marketplaceExtension = Join-Path $apps 'xpui/extensions/marketplace/extension.js'
     if ($ExpectRollback) {
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $localApp)
         'conflict fixture' | Set-Content -LiteralPath $localApp -Encoding ascii
@@ -87,6 +95,7 @@ try {
     if ($ExpectRollback) {
         if ($code -ne 1 -or (Test-Path -LiteralPath $configFile) -or
             (Get-Content -LiteralPath $localApp) -cne 'conflict fixture' -or
+            (Test-Path -LiteralPath $marketplace) -or (Test-Path -LiteralPath $marketplaceTheme) -or
             (Get-FileHash -LiteralPath (Join-Path $apps 'xpui.spa')).Hash -ne $savedHash) {
             throw 'The custom-app conflict did not restore the fixture state.'
         }
@@ -97,8 +106,10 @@ try {
     $settings = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
     $route = Join-Path $apps 'xpui/spicetify-routes-local-hifi.js'
     if ($settings.PreviewSpotifyVersion -cne $version -or $settings.Root -ne $music -or $settings.Downloader.Saves -ne $downloads -or
-        !(Test-Path -LiteralPath $route -PathType Leaf) -or !(Test-Path -LiteralPath $settings.Downloader.Python -PathType Leaf)) {
-        throw 'The preview settings, packaged downloader or Spotify route were missing.'
+        !(Test-Path -LiteralPath $route -PathType Leaf) -or !(Test-Path -LiteralPath $marketplaceRoute -PathType Leaf) -or
+        !(Test-Path -LiteralPath $marketplaceExtension -PathType Leaf) -or !(Test-Path -LiteralPath $marketplaceTheme -PathType Leaf) -or
+        !(Test-Path -LiteralPath $settings.Downloader.Python -PathType Leaf)) {
+        throw 'The preview settings, downloader, Local Music route or Marketplace installation were missing.'
     }
     $backendPath = Join-Path $runtime 'bin/LocalHiFi.exe'
     $backend = Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backendPath | Select-Object -First 1
@@ -108,7 +119,44 @@ try {
     if ($pins.ytDlp.version -and ((& $extractor --version) -ne $pins.ytDlp.version -or $LASTEXITCODE)) {
         throw 'The packaged downloader extractor version did not match its pin.'
     }
-    Write-Host "Packaged preview installed against Spotify $version. The backend, route, extractor version and persisted opt-in were checked."
+    if ($CheckAppearancePreservation) {
+        $marker = Join-Path $marketplace 'user-file.txt'
+        'user Marketplace file' | Set-Content -LiteralPath $marker -Encoding ascii
+        $cli = Join-Path $runtime 'spicetify/spicetify.exe'
+        $preset = Join-Path $env:SPICETIFY_CONFIG 'Themes/SpotLabs-StarryNight'
+        & $powershell -NoProfile -NonInteractive -File $installer -Action Install -NoStartup -Appearance StarryNight -MusicRoot $music -DownloadRoot $downloads -PreviewSpotifyVersion $version -Result $result
+        if ($LASTEXITCODE -or !(Test-Path -LiteralPath $marketplaceRoute -PathType Leaf) -or
+            !(Test-Path -LiteralPath $marketplaceExtension -PathType Leaf) -or
+            (Get-Content -LiteralPath $marker) -cne 'user Marketplace file' -or !(Test-Path -LiteralPath (Join-Path $preset 'theme.js')) -or
+            ((& $cli config current_theme) -join '').Trim() -cne 'SpotLabs-StarryNight') {
+            throw 'Changing appearance failed to preserve Marketplace or activate StarryNight.'
+        }
+        Write-Host 'StarryNight reinstall preserved the existing Marketplace custom app and its route.'
+
+        $style = Join-Path $marketplace 'style.css'
+        Remove-Item -LiteralPath $style
+        & $powershell -NoProfile -NonInteractive -File $installer -Action Install -NoStartup -Appearance Marketplace -MusicRoot $music -DownloadRoot $downloads -PreviewSpotifyVersion $version -Result $result
+        if ($LASTEXITCODE -or !(Test-Path -LiteralPath $style -PathType Leaf) -or
+            (Get-Content -LiteralPath $marker) -cne 'user Marketplace file' -or
+            ((& $cli config current_theme) -join '').Trim() -cne 'marketplace') {
+            throw 'The Marketplace preset failed to repair the missing stylesheet while preserving custom files.'
+        }
+
+        & $powershell -NoProfile -NonInteractive -File $installer -Action Install -NoStartup -Appearance Original -MusicRoot $music -DownloadRoot $downloads -PreviewSpotifyVersion $version -Result $result
+        if ($LASTEXITCODE -or ((& $cli config current_theme) -join '').Trim() -or
+            ((& $cli config color_scheme) -join '').Trim() -or !(Test-Path -LiteralPath $marketplaceRoute -PathType Leaf)) {
+            throw 'Original appearance did not clear the active theme and preserve the Marketplace route.'
+        }
+
+        & $powershell -NoProfile -NonInteractive -File $installer -Action Remove
+        $appsConfig = ((& $cli config custom_apps) -join '').Trim() -split '\|'
+        if ($LASTEXITCODE -or $appsConfig -contains 'local-hifi' -or $appsConfig -notcontains 'marketplace' -or
+            (Test-Path -LiteralPath $localApp) -or !(Test-Path -LiteralPath $marketplaceRoute -PathType Leaf)) {
+            throw 'Uninstall failed to remove SpotLabs while keeping Marketplace configured.'
+        }
+        Write-Host 'Marketplace repair, original appearance and removal preserved the third-party customization.'
+    }
+    Write-Host "Packaged preview installed against Spotify $version. The backend, Marketplace, Local Music route, extractor version and persisted opt-in were checked."
 } finally {
     $fixtureBackend = Join-Path $scratch 'Local/SpotifyLocalHiFi/bin/LocalHiFi.exe'
     Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $fixtureBackend | ForEach-Object {

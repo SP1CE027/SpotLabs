@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import uuid
 
-from dependencies import ROOT, write_json
+from dependencies import ROOT, WINDOWS, is_redirected, write_json
 from engine import Failure, TRACK_ID, PLAYLIST_ID, label
 
 
@@ -62,13 +62,13 @@ def safe_child(base, name):
             or name.rstrip(' .') != name or DEVICE_NAME.match(name)):
         raise Failure('path', 'A state record contains an invalid Windows path component.')
     path = base / name
-    if path.is_symlink() or path.is_junction() or path.resolve().parent != base.resolve():
+    if is_redirected(path) or path.resolve().parent != base.resolve():
         raise Failure('path', 'A redirected filesystem entry blocked a library operation.')
     return path
 
 
 def file_identity(path):
-    if path.is_symlink() or path.is_junction():
+    if is_redirected(path):
         return None
     try:
         stat = path.stat()
@@ -82,6 +82,15 @@ def file_identity(path):
 def owned_file(path, expected):
     identity = file_identity(path)
     return bool(identity and expected and identity[2] and identity[2] == expected[2])
+
+
+def move_file(source, target):
+    if WINDOWS:
+        source.rename(target)
+    else:
+        # Unix rename would overwrite a file created after the existence check.
+        os.link(source, target, follow_symlinks=False)
+        source.unlink()
 
 
 def catalog_tracks(entries):
@@ -100,10 +109,11 @@ class Library:
     def __init__(self, state_dir, saves, temp, backups):
         self.saves, self.temp, self.backups = saves, temp, backups
         for directory in (state_dir, saves, temp, backups):
-            if directory.is_symlink() or directory.is_junction():
+            if is_redirected(directory):
                 raise Failure('path', 'The library and service directories must be local directories.')
             directory.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(state_dir / 'library.sqlite3')
+        self.database = state_dir / 'library.sqlite3'
+        self.db = sqlite3.connect(self.database)
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -115,6 +125,17 @@ class Library:
             CREATE TABLE IF NOT EXISTS placements (
                 playlist_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL,
                 PRIMARY KEY (playlist_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS download_history (
+                id INTEGER PRIMARY KEY,
+                playlist_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                status TEXT NOT NULL,
+                verified INTEGER NOT NULL,
+                failed INTEGER NOT NULL,
+                pending INTEGER NOT NULL,
+                finished TEXT NOT NULL
             );
         """)
 
@@ -132,6 +153,24 @@ class Library:
     def playlist(self, pid):
         row = self.db.execute('SELECT record FROM playlists WHERE id = ?', (pid,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def save_download_result(self, playlist_id, title, operation, status, verified=0, failed=0, pending=0):
+        with self.db:
+            self.db.execute('''INSERT INTO download_history
+                (playlist_id, title, operation, status, verified, failed, pending, finished)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                            (playlist_id, label(title, playlist_id)[:160], operation, status,
+                             verified, failed, pending, timestamp()))
+
+    def download_history(self):
+        rows = self.db.execute('''SELECT id, playlist_id AS playlist, title, operation, status,
+                verified, failed, pending, finished FROM download_history ORDER BY id DESC LIMIT 30''')
+        columns = [column[0] for column in rows.description]
+        return [dict(zip(columns, row)) for row in rows]
+
+    def clear_completed_downloads(self):
+        with self.db:
+            return self.db.execute("DELETE FROM download_history WHERE status = 'complete'").rowcount
 
     def folder(self, playlist):
         return safe_child(self.saves, playlist['folder'])
@@ -216,7 +255,9 @@ class Library:
 
     def publish(self, playlist, track, staged, source, probe):
         previous = self.track_path(playlist, track) if track.get('filename') else None
-        previous = previous if previous and owned_file(previous, track.get('identity')) else None
+        expected_identity = track.get('identity')
+        if not previous or not expected_identity or file_identity(previous) != expected_identity:
+            previous = None
         updated = track | {'title': label(source.get('track') or source.get('title'), track['title']),
                            'source': source, 'audio': probe, 'verified': True, 'status': 'complete',
                            'failure': None, 'failure_code': None, 'completed': timestamp()}
@@ -224,13 +265,13 @@ class Library:
         updated.pop('staging_file', None)
         target = self.available_name(playlist, updated, staged.suffix, previous)
         if staged.stat().st_dev != target.parent.stat().st_dev:
-            raise Failure('path', 'Staging and the music library must be on the same Windows volume.')
+            raise Failure('path', 'Staging and the music library must be on the same filesystem.')
         with staged.open('r+b') as file:
             os.fsync(file.fileno())
         updated.update(filename=target.name, identity=file_identity(staged))
         record = {'updated': updated, 'staged': staged.name,
                   'backup': uuid.uuid4().hex + '.backup', 'previous': previous.name if previous else None,
-                  'previous_identity': file_identity(previous) if previous else None}
+                  'previous_identity': expected_identity if previous else None}
         pid, tid = playlist['id'], track['id']
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO placements VALUES (?, ?, ?)',
@@ -249,15 +290,25 @@ class Library:
             if file_identity(staged) != updated['identity'] or (
                     target.exists() and (target != previous or file_identity(target) != record['previous_identity'])):
                 if backup.is_file() and previous and not previous.exists():
-                    backup.rename(previous)
+                    move_file(backup, previous)
                 with self.db:
                     self.db.execute('DELETE FROM placements WHERE playlist_id = ? AND id = ?', (pid, tid))
                 raise Failure('placement', 'A staged file or destination changed. The track remains queued.')
-            if previous and previous.exists() and not backup.exists():
+            if previous and previous.exists():
                 if file_identity(previous) != record['previous_identity']:
                     raise Failure('placement', 'The previous audio file changed while the replacement was being saved.')
-                previous.rename(backup)
-            staged.rename(target)
+                if not backup.exists():
+                    move_file(previous, backup)
+                elif not WINDOWS and previous.samefile(backup):
+                    # Recover a crash after linking the backup and before removing the original name.
+                    previous.unlink()
+            try:
+                move_file(staged, target)
+            except OSError:
+                if file_identity(target) != updated['identity']:
+                    if backup.is_file() and previous and not previous.exists():
+                        move_file(backup, previous)
+                    raise
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO tracks VALUES (?, ?, ?)',
                             (pid, tid, json.dumps(updated, ensure_ascii=False)))
@@ -310,7 +361,7 @@ class SessionLog:
             csv.writer(file).writerow(QUALITY_FIELDS)
         older = sorted(self.path.parent.glob('????????-??????-*'), reverse=True)[30:]
         for directory in older:
-            if directory.is_dir() and not directory.is_symlink() and not directory.is_junction():
+            if directory.is_dir() and not is_redirected(directory):
                 for filename in ('debug.log',):
                     (directory / filename).unlink(missing_ok=True)
 

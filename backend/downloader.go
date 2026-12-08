@@ -27,6 +27,7 @@ type downloadRequest struct {
 	Profile        string         `json:"profile,omitempty"`
 	BrowserConsent bool           `json:"browserConsent,omitempty"`
 	Settings       map[string]any `json:"settings,omitempty"`
+	SourceDatabase string         `json:"sourceDatabase,omitempty"`
 }
 
 type downloadEvent struct {
@@ -98,7 +99,8 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 		return err
 	case "download", "resume", "retry", "sync", "upgrade", "verify", "repair-artwork",
 		"preview", "status", "profiles", "auth", "open-logs", "open-destination",
-		"update", "rollback-update", "diagnostics", "settings", "save-settings", "clear-queue":
+		"check-updates", "update", "rollback-update", "diagnostics", "settings", "save-settings", "clear-queue",
+		"clear-completed-history", "import-tracking":
 	default:
 		return errors.New("unknown downloader operation")
 	}
@@ -149,7 +151,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 			switch event.Event {
 			case "result", "error":
 				terminal = true
-			case "progress", "playlist-result":
+			case "progress", "playlist-result", "queue":
 			default:
 				continue
 			}

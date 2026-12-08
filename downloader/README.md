@@ -27,3 +27,7 @@ The downloader prefers non-DRC versions of the original audio track, ranks by so
 Each yt-dlp process reads Firefox cookies directly through yt-dlp. Dispatch pauses at every 100 tracks or when the current coordination window reaches 20 minutes. Existing transfers can finish before dispatch resumes with fresh cookie reads. If YouTube asks you to sign in again, renew your session in Firefox and use option **03**. A terminated session retains committed files and resumable partial downloads.
 
 The terminal and session reports show actual transfer progress and quality information where available. See **logs** for session results and per-track quality, **state** for the local SQLite library and queue, and **tests** for the isolated acceptance-test results. The update utility preserves the previous working executable versions and restores them if validation fails.
+
+## Move tracking into SpotLabs
+
+In SpotLabs, open **Downloads → Import standalone downloader tracking**. Both downloaders must use the standalone downloader's sibling `saves` directory. Close the standalone downloader, enter the full path to its `state/library.sqlite3`, and confirm. SpotLabs backs up its download database before adding records for verified files that remain in place. Your original database, music, queue, download history, and browser settings are left intact. Existing SpotLabs records take precedence.

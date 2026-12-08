@@ -371,7 +371,7 @@ function LocalLibrary({ bridge }) {
         range("Local playback position", saved.position || 0, current?.duration || 0, .1, value => bridge.command("seek",{value}), !state?.active),
         h("span", null, bridge.clock(saved.position) + " / " + bridge.clock(current?.duration))
       ),
-      panel === "control" && h(ControlCentre, {bridge, connected, library, setSmartPlaylists}),
+      panel === "control" && h(ControlCentre, {bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled:status.decorationsEnabled}),
       panel === "downloads" && h(DownloadCentre, {bridge, connected}),
       panel === "smart" && h(SmartPlaylists, {bridge, connected, entries:smartPlaylists, setEntries:setSmartPlaylists,
         open:item=>choose("smart:"+item.ID)}),
@@ -510,7 +510,7 @@ function LocalLibrary({ bridge }) {
   );
 }
 
-function ControlCentre({bridge, connected, library, setSmartPlaylists}) {
+function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel, decorationsEnabled}) {
   const [roots, setRoots] = useState(null);
   const [path, setPath] = useState("");
   const [saving, setSaving] = useState(false);
@@ -538,8 +538,12 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists}) {
   }
 
   const extras = (roots || []).filter(item => !item.primary);
+  const installation = bridge.installation;
   return h("section", {className:"lh-section lh-management"},
     h("h1", null, "Control Centre"),
+    h("div", {className:"lh-tabs"},
+      control("Audio Output", () => setPanel("output"), {className:"lh-chip"}),
+      control("Downloads", () => setPanel("downloads"), {className:"lh-chip"})),
     h("h2", null, "Library folders"),
     roots && h("ul", {className:"lh-queue"}, ...roots.map(item =>
       h("li", {key:item.path},
@@ -555,7 +559,20 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists}) {
       h("button", {className:"lh-chip", type:"submit", disabled:!roots || !connected || saving}, "Add folder"),
       control("Rescan", () => save(extras.map(item => item.path)), {className:"lh-chip", disabled:!roots || !connected || saving})),
     h("p", {role:"status"}, message || (roots ? (library.tracks?.length || 0) + " tracks indexed" : "Waiting for the library service.")),
-    h(PortableControls, {bridge, connected, setSmartPlaylists}));
+    h(PortableControls, {bridge, connected, setSmartPlaylists}),
+    h("section", null,
+      h("h2", null, "Appearance"),
+      decorationsEnabled !== undefined && h("label", null,
+        h("input", {type:"checkbox", checked:decorationsEnabled, onChange:event => window.LocalHiFiShell?.setDecorationsEnabled(event.target.checked)}),
+        " StarryNight decorative animations"),
+      Spicetify.Config?.custom_apps?.includes("marketplace") &&
+        control("Spicetify Marketplace", () => Spicetify.Platform.History.push("/marketplace"), {className:"lh-chip"})),
+    installation && h("section", null,
+      h("h2", null, "About"),
+      h("p", null, "SpotLabs " + installation.release + (installation.preview ? " preview" : "") + " · Beyond streaming."),
+      h("p", null, [installation.platform, "Spotify " + installation.spotify, "Spicetify " + installation.spicetify].join(" · ")),
+      h("p", null, "SpotLabs is an unofficial integration for Spotify Desktop."),
+      h("a", {href:"https://github.com/SP1CE027/SpotLabs", target:"_blank", rel:"noreferrer"}, "Project and third-party notices")));
 }
 
 function DownloadCentre({bridge, connected}) {
@@ -576,6 +593,7 @@ function DownloadCentre({bridge, connected}) {
   const [settings, setSettings] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
+  const [sourceDatabase, setSourceDatabase] = useState("");
 
   useEffect(() => {
     if (!connected) return;
@@ -601,11 +619,13 @@ function DownloadCentre({bridge, connected}) {
 
   const terminal = job?.events?.findLast(entry => entry.event === "result" || entry.event === "error");
   const progress = job?.events?.findLast(entry => entry.event === "progress")?.data;
+  const queue = job?.events?.findLast(entry => entry.event === "queue")?.data || library;
   const playlistEvents = (job?.events || []).filter(entry => entry.event === "playlist-result");
   useEffect(() => {
     if (!terminal || terminal.event !== "result") return;
     if (job.action === "profiles") setProfiles(terminal.data);
     if (job.action === "settings") setSettings(terminal.data);
+    if (job.action === "import-tracking") setSourceDatabase("");
     if (terminal.data?.playlists) setLibrary(terminal.data);
     if (terminal.data?.tools) {
       setTools(previous => ({...previous,...terminal.data.tools}));
@@ -631,6 +651,11 @@ function DownloadCentre({bridge, connected}) {
     control(text, () => dispatch(action, extra), {className:"lh-chip", disabled:busy || unavailable});
   const pauseable = ["download","resume","retry","sync","upgrade","verify","repair-artwork","preview","auth"].includes(job?.action);
   const preview = job?.action === "preview" && terminal?.event === "result" ? terminal.data : null;
+  const verification = terminal?.data?.verification;
+  const artwork = terminal?.data?.artwork;
+  const availableUpdates = terminal?.data?.availableUpdates;
+  const imported = terminal?.data?.imported;
+  const playlist = selected || undefined;
 
 
   return h("section", {className:"lh-section lh-management"},
@@ -642,27 +667,42 @@ function DownloadCentre({bridge, connected}) {
     h("div", {className:"lh-tabs"},
       button("Preview", "preview", inputs.length !== 1, {urls:inputs}),
       button("Download", "download", !inputs.length, {urls:inputs}),
-      button("Resume", "resume", false, {playlist:selected || undefined}),
-      button("Open destination", "open-destination")),
+      button("Resume", "resume", false, {playlist}),
+      button("Open destination", "open-destination", false, {playlist})),
     preview && h("p", null, preview.title + " · " + preview.accessible + " accessible tracks"),
+    queue?.queue?.length > 0 && h("details", {open:true}, h("summary", null, "Saved queue · " + queue.queued),
+      h("ol", null, ...queue.queue.map(item => h("li", {key:item.id}, item.title || item.id))),
+      queue.queued > queue.queue.length && h("p", null, (queue.queued - queue.queue.length) + " more queued")),
     h("details", null, h("summary", null, "Download history and maintenance"),
+      library?.playlists.length > 0 && h("label", null, "Tracked playlist", h("select", {value:selected, disabled:busy,
+        onChange:event=>setSelected(event.target.value)}, h("option",{value:""},"All tracked playlists"),
+        ...library.playlists.map(item => h("option", {key:item.id,value:item.id}, item.title)))),
       h("div", {className:"lh-tabs"},
-        button("Show playlists", "status"),
+        button("Load playlists and history", "status"),
         button("Open logs", "open-logs"),
-        button("Verify files", "verify"),
-        button("Repair artwork", "repair-artwork"),
+        button("Verify files", "verify", false, {playlist}),
+        button("Repair artwork", "repair-artwork", false, {playlist}),
         button("Check dependency versions", "diagnostics"),
+        button("Check for downloader updates", "check-updates"),
         control("Update downloader tools", () => setPendingAction("update"), {className:"lh-chip", disabled:busy}),
         canRollback && control("Restore previous tools", () => setPendingAction("rollback-update"), {className:"lh-chip", disabled:busy}),
-        control("Clear saved queue", () => setPendingAction("clear-queue"), {className:"lh-chip", disabled:busy})),
-      library && h("label", null, "Tracked playlist", h("select", {value:selected, onChange:event=>setSelected(event.target.value)},
-        h("option",{value:""},"All tracked playlists"), ...library.playlists.map(item =>
-          h("option", {key:item.id,value:item.id}, item.title)))),
+        control("Clear saved queue", () => setPendingAction("clear-queue"), {className:"lh-chip", disabled:busy || !queue?.queued})),
       h("div", {className:"lh-tabs"},
-        button("Retry failed tracks", "retry", false, {playlist:selected || undefined}),
-        button("Sync playlist", "sync", false, {playlist:selected || undefined}),
-        button("Check quality upgrades", "upgrade", false, {playlist:selected || undefined})),
-      library && h("p", null, "Saved queue · "+library.queued),
+        button("Retry failed tracks", "retry", false, {playlist}),
+        button("Sync playlist", "sync", false, {playlist}),
+        button("Check quality upgrades", "upgrade", false, {playlist})),
+      library?.history?.length > 0 && h("section", null, h("h2", null, "Recent download history"),
+        h("ul", null, ...library.history.map(item => h("li", {key:item.id},
+          [item.title, item.operation, item.status, item.verified + " verified", item.failed + " failed or unavailable",
+            item.pending + " pending", new Date(item.finished).toLocaleString()].join(" · ")))),
+        control("Clear completed history", () => setPendingAction("clear-completed-history"),
+          {className:"lh-chip", disabled:busy})),
+      h("details", null, h("summary", null, "Import standalone downloader tracking"),
+        h("p", null, "Use the same saves folder in SpotLabs and the standalone downloader. Close the standalone downloader before importing."),
+        h("label", null, "Path to standalone state/library.sqlite3", h("input", {type:"text", value:sourceDatabase,
+          autoComplete:"off", disabled:busy, onChange:event=>setSourceDatabase(event.target.value)})),
+        control("Import tracked downloads", () => setPendingAction("import-tracking"),
+          {className:"lh-chip", disabled:busy || !sourceDatabase.trim()})),
       tools && h("ul", null, ...Object.entries(tools).map(([name,version]) =>
         h("li", {key:name}, name + " · " + (version || "Unavailable"))),
         diskFree !== null && h("li", null, (diskFree / 1073741824).toFixed(1) + " GiB free"))),
@@ -670,9 +710,14 @@ function DownloadCentre({bridge, connected}) {
       h("p", null, ({
         update:"Check official releases and install verified downloader tools?",
         "rollback-update":"Restore the previous verified downloader tools?",
-        "clear-queue":"Clear the saved queue? Completed audio files will be kept."
+        "clear-queue":"Clear the saved queue? Completed audio files will be kept.",
+        "clear-completed-history":"Clear completed history entries? Music files and logs will be kept.",
+        "import-tracking":"Import verified downloads and back up the current tracking database?"
       })[pendingAction]),
-      control("Confirm", () => { dispatch(pendingAction); setPendingAction(null); }, {className:"lh-chip", disabled:busy}),
+      control("Confirm", () => {
+        dispatch(pendingAction, pendingAction === "import-tracking" ? {sourceDatabase} : {});
+        setPendingAction(null);
+      }, {className:"lh-chip", disabled:busy}),
       control("Back", () => setPendingAction(null), {className:"lh-chip"})),
     h("details", null, h("summary", null, "Firefox authentication"),
       h("p", null, "With your consent, the downloader reads session cookies from the selected Firefox profile for YouTube. Leave the profile blank to use public access."),
@@ -700,6 +745,12 @@ function DownloadCentre({bridge, connected}) {
     h("div", {role:"status"}, error || (terminal?.event === "error" && terminal.data.message) ||
       (job?.running ? "Download operation running" : terminal?.data?.cancelled ? "Cancelled" :
         terminal?.data?.paused ? "Paused" : terminal?.event === "result" ? "Operation finished" : "")),
+    verification && h("p", null, `${verification.verified} verified · ${verification.missing} missing · ${verification.needsRepair} need repair`),
+    artwork && h("p", null, `${artwork.repaired} artwork repairs · ${artwork.attempted} attempted · ${artwork.total} eligible`),
+    imported && h("p", null, `${imported.tracks} tracked files and ${imported.playlists} playlists imported · ${imported.existing} already tracked · ${imported.skipped} skipped`),
+    availableUpdates && (Object.keys(availableUpdates).length ? h("ul", {"aria-label":"Updates available from upstream"},
+      ...Object.entries(availableUpdates).map(([name,version]) => h("li", {key:name}, `${name} ${version} is available`))) :
+      h("p", null, "yt-dlp and Deno are up to date.")),
     job?.running && pauseable && h("div", {className:"lh-tabs"},
       control("Pause",()=>dispatch("pause"),{className:"lh-chip",disabled:submitting}),
       control("Cancel current operation",()=>dispatch("cancel"),{className:"lh-chip",disabled:submitting})),

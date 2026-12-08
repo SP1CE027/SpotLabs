@@ -2,6 +2,7 @@
   if (window.LocalHiFi) return;
   const base = "http://127.0.0.1:__BRIDGE_PORT__/v1/";
   const headers = { Authorization: "Bearer __BRIDGE_TOKEN__" };
+  const installation = /* SpotLabs installation metadata */ null;
   const listeners = new Set();
   const artwork = new Map();
   const artworkRequests = new Map();
@@ -221,6 +222,7 @@
   }
 
   window.LocalHiFi = Object.freeze({
+    installation: installation && Object.freeze(installation),
     command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
     readMusicRoots: () => request("library-roots").then(response => response.json()),

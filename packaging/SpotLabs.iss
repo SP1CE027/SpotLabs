@@ -12,7 +12,7 @@ AppVersion={#ProductVersion}
 AppVerName=SpotLabs {#ProductVersion}
 AppPublisher=SpotLabs
 AppComments=Beyond streaming.
-VersionInfoVersion=1.1.0.0
+VersionInfoVersion={#WindowsVersion}
 VersionInfoProductName=SpotLabs
 VersionInfoDescription=SpotLabs {#ProductVersion} Setup
 DefaultDirName={localappdata}\SpotLabs
@@ -74,6 +74,7 @@ begin
   case AppearancePage.SelectedValueIndex of
     0: Result := 'Preserve';
     1: Result := 'StarryNight';
+    3: Result := 'Marketplace';
     else Result := 'Original';
   end;
 end;
@@ -187,6 +188,7 @@ begin
   AppearancePage.Add('Preserve existing customisations');
   AppearancePage.Add('StarryNight with the Base palette');
   AppearancePage.Add('Original Spotify appearance');
+  AppearancePage.Add('Spicetify Marketplace themes');
   if ExistingInstall or FileExists(ExpandConstant('{userappdata}\spicetify\config-xpui.ini')) then
     AppearancePage.SelectedValueIndex := 0
   else
@@ -195,6 +197,7 @@ begin
   if CompareText(RequestedAppearance, 'Preserve') = 0 then AppearancePage.SelectedValueIndex := 0;
   if CompareText(RequestedAppearance, 'StarryNight') = 0 then AppearancePage.SelectedValueIndex := 1;
   if CompareText(RequestedAppearance, 'Original') = 0 then AppearancePage.SelectedValueIndex := 2;
+  if CompareText(RequestedAppearance, 'Marketplace') = 0 then AppearancePage.SelectedValueIndex := 3;
   WizardForm.Caption := 'SpotLabs {#ProductVersion} Setup';
   WizardForm.WelcomeLabel2.Caption :=
     'Beyond streaming.' + #13#10#13#10 +

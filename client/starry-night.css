@@ -115,6 +115,8 @@ body {
   animation-play-state:paused !important;
 }
 .lh-visual-hidden :is(.starrynight-bg-container,.playback-progressbar img) { visibility:hidden; }
+.lh-visual-hidden :is(.starrynight-bg-container,.starrynight-bg-container *,.shootingstar,.playback-progressbar img),
+.lh-visual-hidden .starrynight-bg-container [data-lh-twinkle]::before { animation-play-state:paused!important; }
 .main-yourLibraryX-libraryContainer:has(.main-yourLibraryX-headerIsCollapsed) .lh-library-quick {
   justify-content:center; width:44px; margin-inline:auto; padding:0;
 }

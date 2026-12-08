@@ -4,7 +4,7 @@ param(
     [string]$DownloadRoot,
     [switch]$NoStartup,
     [string]$PreviewSpotifyVersion,
-    [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
+    [ValidateSet('Preserve','StarryNight','Original','Marketplace')][string]$Appearance = 'Preserve',
     [string]$Result
 )
 
@@ -13,12 +13,13 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = Join-Path $PS
 $runtime = Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi'
 $installed = Join-Path $env:LOCALAPPDATA 'SpotLabs'
 $source = Split-Path $PSScriptRoot -Parent
-$spicetifyConfig = Join-Path $env:APPDATA 'spicetify'
 $manage = Join-Path $source 'Manage.ps1'
 . (Join-Path $PSScriptRoot 'Host.ps1')
 . (Join-Path $PSScriptRoot 'Dependencies.ps1')
+. (Join-Path $PSScriptRoot 'Marketplace.ps1')
 . (Join-Path $PSScriptRoot 'Runtime.ps1')
 . (Join-Path $PSScriptRoot 'Downloader.ps1')
+$spicetifyConfig = Get-SpotLabsSpicetifyDirectory
 $compatibility = Get-Content -LiteralPath (Join-Path $source 'compatibility.json') -Raw | ConvertFrom-Json
 $spotify = Find-SpotifyDesktop
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -49,18 +50,22 @@ if ($Action -eq 'Remove') {
     if ((Test-Path -LiteralPath $appearanceState) -and (Test-Path -LiteralPath $sp)) {
         $settings = Get-Content -Raw -LiteralPath $appearanceState | ConvertFrom-Json
         $currentTheme = ((& $sp config current_theme) -join '').Trim()
-        if ($currentTheme -in 'SpotLabs-StarryNight','') {
+        $applied = $settings.PSObject.Properties['spotlabs_applied_theme']
+        if (($applied -and $currentTheme -eq [string]$applied.Value) -or (!$applied -and $currentTheme -in 'SpotLabs-StarryNight','')) {
             foreach ($property in $settings.PSObject.Properties) {
+                if ($property.Name -eq 'spotlabs_applied_theme') { continue }
                 if ($property.Name -eq 'marketplace') {
                     if ($property.Value) { & $sp config custom_apps marketplace }
                 } else {
-                    & $sp config $property.Name ([string]$property.Value)
+                    $value = [string]$property.Value
+                    if (!$value -and $property.Name -in 'current_theme','color_scheme') { $value = 'clear-' }
+                    & $sp config $property.Name $value
                 }
                 if ($LASTEXITCODE) { throw 'Spicetify appearance restoration failed.' }
             }
         }
     }
-    & $manage Rollback
+    & $manage Rollback -Packaged
     if (Test-Path -LiteralPath $appearanceState) { Remove-Item -LiteralPath $appearanceState }
     return
 }
@@ -103,13 +108,25 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'bin/LocalHiFi.exe') -Destination $bundle -Force
     Test-SpotLabsRuntime $bundle
     Write-Host 'Verified Windows x64 executable and DLL headers.'
+    $marketplace = Join-Path $spicetifyConfig 'CustomApps/marketplace'
+    $marketplaceSource = $marketplace
+    if (!(Test-SpotLabsMarketplace $marketplace)) {
+        $marketplaceSource = Join-Path (Get-BuildInput 'marketplace' 'marketplace-dist/manifest.json') 'marketplace-dist'
+    }
+    Confirm-SpotLabsMarketplace $marketplaceSource
+    $marketplaceTheme = Join-Path $spicetifyConfig 'Themes/marketplace'
+    $marketplacePalette = $null
+    if (!(Test-Path -LiteralPath $marketplaceTheme)) {
+        $marketplacePalette = Join-Path $Cache 'marketplace-color.ini'
+        Get-PinnedFile $locked.marketplacePalette.url $locked.marketplacePalette.sha256 $marketplacePalette
+    }
     if ($preview) {
         . (Join-Path $PSScriptRoot 'Preview.ps1')
-        $evidence = Test-SpotLabsPreview -Spicetify (Join-Path $spRuntime 'spicetify.exe') -SpotifyDirectory $spotify.DirectoryName -Client (Join-Path $source 'client') -BackupRoot (Join-Path $runtime "backup/spotify-$version-original")
+        $evidence = Test-SpotLabsPreview -Spicetify (Join-Path $spRuntime 'spicetify.exe') -SpotifyDirectory $spotify.DirectoryName -Client (Join-Path $source 'client') -BackupRoot (Join-Path $runtime "backup/spotify-$version-original") -MarketplaceSource $marketplaceSource
         if ($evidence.spotifyVersion -cne $version -or $evidence.spicetify -cne $compatibility.spicetify) {
             throw 'The installed versions changed during the isolated preview check.'
         }
-        Write-Host 'The isolated Spotify custom app check passed.'
+        Write-Host 'The isolated Spotify check registered both SpotLabs and Marketplace.'
     }
     if ($Appearance -eq 'StarryNight') {
         $theme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appearance.json') -Raw | ConvertFrom-Json
@@ -133,6 +150,8 @@ try {
         downloaderCode = (Join-Path $runtime 'downloader-app')
         libraryRoots = (Join-Path $runtime 'library-roots.json')
     }
+    if ($marketplaceSource -ne $marketplace) { $paths.marketplace = $marketplace }
+    if ($marketplacePalette) { $paths.marketplaceTheme = $marketplaceTheme }
     $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backend).Count -gt 0
     $spotifyProcesses = @(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName)
     $wasSpotifyOpen = $spotifyProcesses.Count -gt 0
@@ -154,6 +173,7 @@ try {
     }
     $null = New-Item -ItemType Directory -Force $installed
     $appearanceState = Join-Path $installed 'appearance-previous.json'
+    $previous = $null
     if ($Appearance -ne 'Preserve' -and !(Test-Path -LiteralPath $appearanceState)) {
         $previous = [ordered]@{current_theme='';color_scheme='';inject_css='0';replace_colors='0';inject_theme_js='0';marketplace=$false}
         if (Test-Path -LiteralPath $paths.spicetifyConfig) {
@@ -163,6 +183,17 @@ try {
                 if ($Matches[1] -eq 'custom_apps') { $previous.marketplace = ($Matches[2] -split '\|') -contains 'marketplace' }
             }
         }
+        $previous = [pscustomobject]$previous
+    } elseif ($Appearance -ne 'Preserve') {
+        $previous = Get-Content -LiteralPath $appearanceState -Raw | ConvertFrom-Json
+    }
+    if ($previous) {
+        $appliedTheme = switch ($Appearance) {
+            StarryNight { 'SpotLabs-StarryNight' }
+            Marketplace { 'marketplace' }
+            Original { '' }
+        }
+        $previous | Add-Member -NotePropertyName spotlabs_applied_theme -NotePropertyValue $appliedTheme -Force
     }
     $downloaderData = Join-Path $runtime 'download-manager'
     $downloaderSaves = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'SpotLabs Downloads'
@@ -197,7 +228,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'downloader/scripts') -Destination $paths.downloaderCode -Recurse -Force
     if ($spotifyProcesses) { $spotifyProcesses | Stop-Process -ErrorAction Stop; $spotifyProcesses | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue }
     Write-Host 'Installing SpotLabs and validating the backend and client integration.'
-    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged -Downloader $downloader -PreviewSpotifyVersion $PreviewSpotifyVersion -NoStartup:$NoStartup
+    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged -Downloader $downloader -PreviewSpotifyVersion $PreviewSpotifyVersion -NoStartup:$NoStartup -MarketplaceSource $marketplaceSource -MarketplacePalette $marketplacePalette
     if ($previous) { [IO.File]::WriteAllText($appearanceState, ($previous | ConvertTo-Json), $utf8) }
     Set-Result "SpotLabs $($compatibility.release) installed on Spotify $version. Backend and route checks passed."
 } catch {

@@ -2,6 +2,7 @@
   const bridge = window.LocalHiFi;
   const route = "/local-hifi";
   const modeKey = "local-hifi:source:v2";
+  const decorationsKey = "local-hifi:decorative-animations";
   const note = 'path[d="M9 4v12a4 3 0 1 0 2 2V8l9-2v8a4 3 0 1 0 2 2V2z"]';
   const librarySelector = ".main-yourLibraryX-libraryRootlist";
   const searchSelector = "#global-nav-bar .main-globalNav-searchInputSection input";
@@ -23,6 +24,7 @@
   const sliderPreview = new Map();
   const pausedDecorations = new Set();
   const decorativeEffects = ".starrynight-bg-container,.shootingstar,.playback-progressbar";
+  const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   let starField;
   let active = false;
   let switching = false;
@@ -509,7 +511,10 @@
   }
 
   function updateVisibility() {
-    if (document.hidden) {
+    const preference = localStorage.getItem(decorationsKey);
+    const decorationsEnabled = preference ? preference === "on" : !motionPreference?.matches;
+    const suspend = document.hidden || !decorationsEnabled;
+    if (suspend) {
       for (const animation of document.getAnimations?.() || []) {
         if (animation.playState === "running" && animation.effect?.target?.closest?.(decorativeEffects)) {
           animation.pause();
@@ -522,8 +527,14 @@
       }
       pausedDecorations.clear();
     }
-    document.documentElement.classList.toggle("lh-visual-hidden",document.hidden);
+    document.documentElement.classList.toggle("lh-visual-hidden",suspend);
+    if (bridge.snapshot().decorationsEnabled !== decorationsEnabled) bridge.publish({decorationsEnabled});
     schedule();
+  }
+
+  function setDecorationsEnabled(enabled) {
+    localStorage.setItem(decorationsKey, enabled ? "on" : "off");
+    updateVisibility();
   }
 
   function perform(action) {
@@ -973,6 +984,7 @@
       },true);
     }
     document.addEventListener("visibilitychange",updateVisibility);
+    motionPreference?.addEventListener?.("change", updateVisibility);
     window.addEventListener("blur",() => {
       if (!sliderDrag) return;
       sliderDrag = null;
@@ -1022,7 +1034,7 @@
         }
       }
     }).observe(document.body,{ childList:true, subtree:true });
-    window.LocalHiFiShell = Object.freeze({ visit, openPanel, changeMode, LocalPanel, showMenu, showQuickAccess });
+    window.LocalHiFiShell = Object.freeze({ visit, openPanel, changeMode, LocalPanel, showMenu, showQuickAccess, setDecorationsEnabled });
     if (localStorage.getItem(modeKey) === "local" || history.location.pathname === route) changeMode(true);
     updateVisibility();
   }

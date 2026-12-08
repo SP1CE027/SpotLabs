@@ -22,4 +22,4 @@ The build downloads pinned and digest-checked external binaries. The project dir
 
 The v1 installer downloads Spicetify, libmpv and FFmpeg from their pinned upstream releases. The optional theme is fetched at the source revision locked in packaging/appearance.json. The Go, fsnotify and x/sys notices are in licenses. SpotLabs branding was created for the project. [StarryNight source](https://github.com/spicetify/spicetify-themes/tree/0fbe7059587cdb9230223296f9be7cd5dda76014/StarryNight) · [Inno Setup](https://jrsoftware.org/inno-setup/)
 
-The v1.1 development Windows installer downloads Python, Mutagen, yt-dlp, and Deno directly using pinned SHA-256 values. The development packages do not bundle them. The standalone downloader can also manage aria2 through upstream releases. Linux uses system packages for libmpv and FFmpeg.
+The v26.12.8 preview Windows installer downloads Marketplace and its placeholder palette, Python, Mutagen, yt-dlp, and Deno directly using pinned SHA-256 values. The standalone downloader can also manage aria2 through upstream releases. Linux uses system packages for libmpv and FFmpeg.

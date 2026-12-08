@@ -92,6 +92,17 @@ def run(prior, fresh):
         with patch.object(deps, 'version', side_effect=AssertionError('A pinned version should be cached')):
             assert deps.installed_versions()[source.name] == result[source.name]
 
+        def upstream(repo):
+            if repo == 'denoland/deno':
+                return {'tag_name': 'v2.90.1', 'assets': [{'name': 'deno-x86_64-pc-windows-msvc.zip'}]}
+            return {'tag_name': '2025.01.01', 'assets': [{'name': 'yt-dlp.exe'}]}
+
+        with (patch.object(deps, 'latest_release', side_effect=upstream),
+              patch.object(deps, 'package_file', side_effect=AssertionError('Availability must not download a binary'))):
+            present, available = deps.available_updates()
+        assert present['yt-dlp.exe'] == result[source.name] and available == {'deno.exe': '2.90.1'}
+        assert deps.file_digest(old) == new_sha and deps.LAST_UPDATE.read_bytes() == last
+
         stage('0'*64, deps.version(source))
         try:
             deps.install_prepared_windows_tools(prepared)
@@ -118,7 +129,7 @@ def run(prior, fresh):
         with patch.object(music, 'process_playlist', interrupt):
             music.run_queue(None, jobs, 'download', {}, stop, durable=True, cancel=cancel)
         assert music.saved_queue() == jobs[1:]
-        print('Extractor upgrade, idempotency, hash rejection, concurrent lock, rollback and retained queue passed.')
+        print('Extractor upgrade, idempotency, read-only update availability, hash rejection, concurrent lock, rollback and retained queue passed.')
 
 
 if __name__ == '__main__':

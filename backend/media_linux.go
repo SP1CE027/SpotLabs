@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"reflect"
 	"time"
 
@@ -78,7 +79,7 @@ func (s *mediaService) OpenUri(_ string) *dbus.Error {
 	return dbus.NewError("org.freedesktop.DBus.Error.NotSupported", nil)
 }
 
-func (s *mediaService) properties() map[string]any {
+func (s *mediaService) properties() (map[string]any, Track) {
 	p := s.player
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -104,7 +105,13 @@ func (s *mediaService) properties() map[string]any {
 		"CanGoNext":     active && (len(p.saved.Queue) > 0 || p.saved.Repeat != "off"),
 		"CanGoPrevious": active && (len(p.saved.Previous) > 0 || p.saved.Position > 0),
 		"Rate":          1.0, "MinimumRate": 1.0, "MaximumRate": 1.0,
-	}
+	}, track
+}
+
+type mediaArtwork struct {
+	trackID string
+	key     string
+	uri     string
 }
 
 func runMediaControls(ctx context.Context, player *Player) {
@@ -122,7 +129,7 @@ func runMediaControls(ctx context.Context, player *Player) {
 	if conn.Export(root, mprisPath, mprisRoot) != nil || conn.Export(service, mprisPath, mprisPlayer) != nil {
 		return
 	}
-	previous := service.properties()
+	previous, _ := service.properties()
 	properties := prop.Map{
 		mprisRoot: {
 			"CanQuit": {Value: false}, "CanRaise": {Value: false}, "HasTrackList": {Value: false}, "Identity": {Value: "SpotLabs"},
@@ -152,12 +159,56 @@ func runMediaControls(ctx context.Context, player *Player) {
 	}
 	timer := time.NewTicker(500 * time.Millisecond)
 	defer timer.Stop()
+	artReady := make(chan mediaArtwork, 1)
+	var artwork mediaArtwork
+	var cancelArtwork context.CancelFunc
+	var lastArtAttempt time.Time
+	artAttempts := 0
+	defer func() {
+		if cancelArtwork != nil {
+			cancelArtwork()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case result := <-artReady:
+			if result.trackID == artwork.trackID && result.key == artwork.key {
+				artwork = result
+			}
 		case <-timer.C:
-			values := service.properties()
+			values, track := service.properties()
+			if track.ID != artwork.trackID || track.Art != artwork.key {
+				if cancelArtwork != nil {
+					cancelArtwork()
+				}
+				artwork = mediaArtwork{trackID: track.ID, key: track.Art}
+				lastArtAttempt, artAttempts = time.Time{}, 0
+			}
+			if track.Art != "" && artwork.uri == "" && artAttempts < 3 && time.Since(lastArtAttempt) > 4*time.Second {
+				if cancelArtwork != nil {
+					cancelArtwork()
+				}
+				artContext, cancel := context.WithCancel(ctx)
+				cancelArtwork = cancel
+				lastArtAttempt = time.Now()
+				artAttempts++
+				go func(result mediaArtwork) {
+					path, err := player.lib.artwork(artContext, result.trackID, result.key)
+					if err != nil {
+						return
+					}
+					result.uri = (&url.URL{Scheme: "file", Path: path}).String()
+					select {
+					case artReady <- result:
+					case <-artContext.Done():
+					}
+				}(artwork)
+			}
+			if artwork.uri != "" {
+				values["Metadata"].(map[string]dbus.Variant)["mpris:artUrl"] = dbus.MakeVariant(artwork.uri)
+			}
 			for key, value := range values {
 				if !reflect.DeepEqual(previous[key], value) {
 					exported.SetMust(mprisPlayer, key, value)

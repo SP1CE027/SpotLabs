@@ -62,18 +62,32 @@ def label(value, fallback='Untitled'):
 
 
 def firefox_profiles(preferred):
-    base = (Path(os.environ['APPDATA']) / 'Mozilla' / 'Firefox' if WINDOWS
-            else Path.home() / '.mozilla' / 'firefox')
-    ini = configparser.ConfigParser(interpolation=None, strict=False)
-    ini.read(base / 'profiles.ini', encoding='utf-8-sig')
     paths = [Path(preferred)] if preferred else []
-    paths.extend(base / ini[section]['Default'] for section in ini.sections()
-                 if section.startswith('Install') and ini[section].get('Default'))
-    sections = [ini[name] for name in ini.sections() if name.startswith('Profile')]
-    for profile in sorted(sections, key=lambda item: item.get('Default') != '1'):
-        value = profile.get('Path')
-        if value:
-            paths.append((base if profile.get('IsRelative') == '1' else Path()) / value)
+    if WINDOWS:
+        bases = [Path(os.environ['APPDATA']) / 'Mozilla' / 'Firefox']
+        if local := os.environ.get('LOCALAPPDATA'):
+            bases.append(Path(local) / 'Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Roaming/Mozilla/Firefox')
+    else:
+        home = Path.home()
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
+        if not config.is_absolute():
+            config = home / '.config'
+        flatpak = home / '.var/app/org.mozilla.firefox'
+        bases = [config / 'mozilla/firefox', home / '.mozilla/firefox', flatpak / 'config/mozilla/firefox',
+                 flatpak / '.mozilla/firefox', home / 'snap/firefox/common/.mozilla/firefox']
+    for base in bases:
+        ini = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            ini.read(base / 'profiles.ini', encoding='utf-8-sig')
+        except (configparser.Error, UnicodeError):
+            continue
+        paths.extend(base / ini[section]['Default'] for section in ini.sections()
+                     if section.startswith('Install') and ini[section].get('Default'))
+        sections = [ini[name] for name in ini.sections() if name.startswith('Profile')]
+        for profile in sorted(sections, key=lambda item: item.get('Default') != '1'):
+            value = profile.get('Path')
+            if value:
+                paths.append((base if profile.get('IsRelative') == '1' else Path()) / value)
     return list(dict.fromkeys(str(path.resolve()) for path in paths if (path / 'cookies.sqlite').is_file()))
 
 

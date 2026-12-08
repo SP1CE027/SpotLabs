@@ -6,7 +6,9 @@ param(
     [string]$Phase1Snapshot,
     [string]$PreviewSpotifyVersion,
     [hashtable]$Downloader,
-    [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
+    [string]$MarketplaceSource,
+    [string]$MarketplacePalette,
+    [ValidateSet('Preserve','StarryNight','Original','Marketplace')][string]$Appearance = 'Preserve',
     [switch]$NoStartup,
     [switch]$Packaged
 )
@@ -17,13 +19,14 @@ $binary = Join-Path $bin 'LocalHiFi.exe'
 $config = Join-Path $base 'config.json'
 . (Join-Path $PSScriptRoot 'packaging/Host.ps1')
 . (Join-Path $PSScriptRoot 'packaging/Dependencies.ps1')
+. (Join-Path $PSScriptRoot 'packaging/Marketplace.ps1')
 . (Join-Path $PSScriptRoot 'packaging/Runtime.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'compatibility.json') -Raw | ConvertFrom-Json
 $hostFile = Find-SpotifyDesktop
 $spotify = if ($hostFile) { $hostFile.Directory.FullName } else { Join-Path $env:APPDATA 'Spotify' }
 $spotifyExe = Join-Path $spotify 'Spotify.exe'
 $spotifyApps = Join-Path $spotify 'Apps'
-$spicetifyBase = Join-Path $env:APPDATA 'spicetify'
+$spicetifyBase = Get-SpotLabsSpicetifyDirectory
 $customApp = Join-Path $spicetifyBase 'CustomApps/local-hifi'
 $spicetify = Join-Path $base 'spicetify/spicetify.exe'
 $supportedSpotifyVersions = $compatibility.supportedSpotify
@@ -151,6 +154,14 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
     Copy-Item -LiteralPath (Join-Path $client 'manifest.json'),(Join-Path $client 'index.js'),(Join-Path $client 'style.css') -Destination $customApp -Force
     $settings = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
     $boot = [IO.File]::ReadAllText((Join-Path $client 'boot.js')).Replace('__BRIDGE_PORT__',[string]$settings.Port).Replace('__BRIDGE_TOKEN__',$settings.Token)
+    $installation = [ordered]@{
+        release = $compatibility.release
+        preview = $compatibility.releaseVerified -ne $true
+        platform = 'Windows x64'
+        spotify = $version
+        spicetify = ((& $spicetify -v) -join '').Trim()
+    } | ConvertTo-Json -Compress
+    $boot = $boot.Replace('/* SpotLabs installation metadata */ null', $installation)
     if (Test-Path -LiteralPath (Join-Path $client 'shell.js')) {
         $shell = [IO.File]::ReadAllText((Join-Path $client 'shell.js'))
         $layout = Join-Path $client 'starry-night.css'
@@ -165,15 +176,25 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
         Invoke-Spicetify @('config','disable_sentry','0','disable_ui_logging','0','remove_rtl_rule','0','home_config','0','experimental_features','0','replace_colors','0','inject_css','0','inject_theme_js','0')
     }
     Invoke-Spicetify @('config','spotify_path',$spotify)
+    if ($MarketplaceSource) {
+        Copy-SpotLabsMarketplace $MarketplaceSource $spicetifyBase $MarketplacePalette
+        Invoke-Spicetify @('config','custom_apps','marketplace')
+    }
     if ($Appearance -ne 'Preserve') {
-        Invoke-Spicetify @('config','custom_apps','marketplace-')
         if ($Appearance -eq 'StarryNight') {
             $preset = Join-Path $spicetifyBase 'Themes/SpotLabs-StarryNight'
             $null = New-Item -ItemType Directory -Path $preset -Force
             Copy-Item -LiteralPath (Join-Path $BuildCache 'starrynight/color.ini'),(Join-Path $BuildCache 'starrynight/theme.js'),(Join-Path $BuildCache 'starrynight/user.css') -Destination $preset -Force
             Invoke-Spicetify @('config','current_theme','SpotLabs-StarryNight','color_scheme','Base','inject_css','1','replace_colors','1','inject_theme_js','1')
+        } elseif ($Appearance -eq 'Marketplace') {
+            Confirm-SpotLabsMarketplace (Join-Path $spicetifyBase 'CustomApps/marketplace')
+            if (!(Test-Path -LiteralPath (Join-Path $spicetifyBase 'Themes/marketplace/color.ini') -PathType Leaf)) {
+                throw 'The Spicetify Marketplace theme palette is missing.'
+            }
+            Invoke-Spicetify @('config','current_theme','marketplace','color_scheme','clear-','inject_css','1','replace_colors','1','inject_theme_js','0')
         } else {
-            Invoke-Spicetify @('config','current_theme','','color_scheme','')
+            # The CLI treats a value ending in '-' as a clear operation.
+            Invoke-Spicetify @('config','current_theme','clear-','color_scheme','clear-')
         }
     }
     Invoke-Spicetify @('config','custom_apps','local-hifi')
@@ -184,6 +205,10 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
     }
     Restore-BackupResources -Version $version -AuxiliaryOnly
     if (!(Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js'))) { throw 'Spicetify did not publish the Local Music route.' }
+    if ($MarketplaceSource -and (!(Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-marketplace.js') -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/extensions/marketplace/extension.js') -PathType Leaf))) {
+        throw 'Spicetify did not publish the Marketplace route and extension.'
+    }
     if (!$Packaged) { Invoke-Spicetify @('restart') }
 }
 
@@ -286,11 +311,10 @@ switch ($Action) {
         Stop-Local
         Copy-Item -LiteralPath $oldBackend -Destination $binary -Force
         Start-Process -FilePath $binary -WorkingDirectory $bin -WindowStyle Hidden
-        Invoke-Spicetify @('config','custom_apps','marketplace-')
         Set-Client $oldClient
     }
     { $_ -in 'Uninstall','Rollback' } {
-        Set-LaunchShortcut -Remove
+        if (!$Packaged) { Set-LaunchShortcut -Remove }
         Stop-Local
         Get-OwnedSpotLabsTasks $binary | Unregister-ScheduledTask -Confirm:$false
         Remove-OwnedSpotLabsRunEntries $binary $spotLabsRunNames
@@ -309,10 +333,10 @@ switch ($Action) {
                     }
                 }
             }
-            Invoke-Spicetify @('restart')
+            if (!$Packaged) { Invoke-Spicetify @('restart') }
         }
         $resolved = [IO.Path]::GetFullPath($customApp)
-        $expected = [IO.Path]::GetFullPath((Join-Path $env:APPDATA 'spicetify/CustomApps/local-hifi'))
+        $expected = [IO.Path]::GetFullPath((Join-Path (Get-SpotLabsSpicetifyDirectory) 'CustomApps/local-hifi'))
         if ($resolved -eq $expected) {
             foreach ($name in 'boot.js','index.js','style.css','manifest.json') {
                 Remove-Item -LiteralPath (Join-Path $resolved $name) -ErrorAction SilentlyContinue

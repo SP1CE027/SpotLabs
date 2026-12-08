@@ -8,7 +8,8 @@ import sys
 import threading
 
 from dependencies import (BIN, ROOT, STATE, TOOLS, VERSIONS, dependencies_need_repair,
-                          ensure_dependencies, firefox_installed, library_lock, version, write_json, WINDOWS, tool)
+                          ensure_dependencies, firefox_installed, is_redirected, library_lock,
+                          version, write_json, WINDOWS, tool)
 from engine import Failure, catalog, finalize_audio, get_artwork, parse_playlist
 from library import Library, SETTINGS, SessionLog, load_settings
 from workflow import choose_profile, fmt_size, process_playlist, verify_library
@@ -30,6 +31,14 @@ Original audio | YouTube Music | Firefox
 """
 
 
+def prepare_directories():
+    for name in ('backups', 'bin', 'cache', 'config', 'logs', 'state', 'temp'):
+        path = ROOT / name
+        if is_redirected(path):
+            raise Failure('path', 'A downloader service directory is redirected.')
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 def saved_queue():
     if not QUEUE.is_file():
         return []
@@ -37,11 +46,26 @@ def saved_queue():
     return [parse_playlist(value) for value in values]
 
 
-def run_queue(library, jobs, mode, settings, stop, durable=False, cancel=None, **workflow_options):
+def open_library():
+    SAVES.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging, backups = ROOT / 'temp' / 'tracks', ROOT / 'backups' / 'audio'
+    if SAVES.stat().st_dev != ROOT.stat().st_dev:
+        work = SAVES / '.spotlabs-download-stage'
+        if is_redirected(work):
+            raise Failure('path', 'The download staging directory is redirected.')
+        work.mkdir(mode=0o700, exist_ok=True)
+        staging, backups = work / 'tracks', work / 'backups'
+    return Library(STATE, SAVES, staging, backups)
+
+
+def run_queue(library, jobs, mode, settings, stop, durable=False, cancel=None,
+              queue_changed=None, **workflow_options):
     unique = dict(jobs)
     if durable:
         unique.update({pid: url for pid, url in saved_queue() if pid not in unique})
         write_json(QUEUE, list(unique.values()))
+        if queue_changed:
+            queue_changed()
     outcomes = []
     for index, (pid, url) in enumerate(unique.items(), 1):
         if stop.is_set():
@@ -50,6 +74,8 @@ def run_queue(library, jobs, mode, settings, stop, durable=False, cancel=None, *
         outcomes.append(outcome)
         if durable and (outcome != 'paused' and not stop.is_set() or cancel and cancel.is_set()):
             write_json(QUEUE, list(unique.values())[index:])
+            if queue_changed:
+                queue_changed()
         if outcome == 'paused' or stop.is_set():
             break
     return outcomes
@@ -99,19 +125,21 @@ def diagnostics():
         print(f'Dependency records    {VERSIONS}')
 
 
-def repair_artwork(library, settings, stop, profile_resolver=choose_profile):
-    todo = [(playlist, track) for playlist in library.playlists()
+def repair_artwork(library, settings, stop, profile_resolver=choose_profile, playlist=None):
+    playlists = (playlist,) if playlist else library.playlists()
+    todo = [(playlist, track) for playlist in playlists
             for track in library.tracks(playlist['id']) if track.get('filename')
             and not track.get('audio', {}).get('artwork_present') and library.unchanged(playlist, track)]
     if not todo:
         print('There are no verified tracks queued for artwork repair.')
-        return
+        return {'repaired': 0, 'total': 0, 'attempted': 0}
     log = SessionLog('artwork-repair')
     profile = profile_resolver(settings, stop, log)
-    success = 0
+    success, attempted = 0, 0
     for playlist, track in todo:
         if stop.is_set():
             break
+        attempted += 1
         directory = library.track_temp(playlist['id'], track['id'])
         try:
             get_artwork(track['id'], directory, profile, settings, stop)
@@ -131,6 +159,7 @@ def repair_artwork(library, settings, stop, profile_resolver=choose_profile):
             if error.code in ('cancelled', 'auth', 'access', 'throttle', 'disk'):
                 break
     print(f'Artwork repaired for {success} of {len(todo)} tracked files.\nLogs  {log.path}')
+    return {'repaired': success, 'total': len(todo), 'attempted': attempted}
 
 
 def open_local(path):
@@ -138,7 +167,8 @@ def open_local(path):
         os.startfile(str(path))
     else:
         import subprocess
-        subprocess.Popen(['xdg-open', str(path)], start_new_session=True)
+        subprocess.Popen(['xdg-open', str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def settings_menu(settings):
@@ -226,12 +256,13 @@ def main():
     if hasattr(signal, 'SIGBREAK'):
         signal.signal(signal.SIGBREAK, lambda *_: stop.set())
     try:
+        prepare_directories()
         with library_lock():
             if dependencies_need_repair() or (WINDOWS and not firefox_installed()):
                 print('Repairing downloader dependencies.')
                 ensure_dependencies()
             settings = load_settings()
-            library = Library(STATE, SAVES, ROOT / 'temp' / 'tracks', ROOT / 'backups' / 'audio')
+            library = open_library()
             try:
                 for message in library.recover():
                     print(message)

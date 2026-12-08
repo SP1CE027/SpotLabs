@@ -10,10 +10,12 @@ import sys
 import threading
 import time
 
-from dependencies import LAST_UPDATE, ROOT, STATE, WINDOWS, ensure_dependencies, installed_versions, library_lock, rollback_dependency_update, tool, write_json
-from engine import Failure, catalog, firefox_profiles, parse_playlist, read_cookie_status
-from library import Library, SETTINGS, SessionLog, load_settings
-from music import QUEUE, SAVES, repair_artwork, run_queue, saved_queue
+from dependencies import (LAST_UPDATE, ROOT, WINDOWS, available_updates, ensure_dependencies, installed_versions,
+                          library_lock, rollback_dependency_update, tool, write_json)
+from engine import Failure, catalog, firefox_profiles, label, parse_playlist, read_cookie_status
+from library import SETTINGS, load_settings
+from migration import import_tracking
+from music import QUEUE, SAVES, open_library, open_local, prepare_directories, repair_artwork, run_queue, saved_queue
 from workflow import Dashboard, verify_library
 
 
@@ -66,9 +68,27 @@ class EventDashboard(Dashboard):
                           'failed': self.metrics['failed'], 'existing': self.existing, 'active': active})
 
 
+def queue_state(library):
+    queue = saved_queue()
+    titles = {item['id']: label(item['title'])[:160] for item in library.playlists()}
+    return {'queued': len(queue), 'queue': [{'id': pid, 'title': titles.get(pid)} for pid, _ in queue[:100]]}
+
+
 def library_state(library):
-    return {'playlists': [{'id': item['id'], 'title': item['title']} for item in library.playlists()],
-            'queued': len(saved_queue())}
+    return queue_state(library) | {
+        'playlists': [{'id': item['id'], 'title': label(item['title'])[:160]} for item in library.playlists()],
+        'history': library.download_history(),
+    }
+
+
+def selected_playlist(library, request):
+    pid = request.get('playlist')
+    if pid:
+        playlist = library.playlist(pid)
+        if not playlist:
+            raise Failure('input', 'The selected playlist is no longer tracked.')
+        return playlist
+    return None
 
 
 def run_operation(library, request, stop, cancel):
@@ -81,6 +101,15 @@ def run_operation(library, request, stop, cancel):
     if action == 'diagnostics':
         return {'tools': installed_versions(),
                 'freeBytes': shutil.disk_usage(SAVES).free, 'canRollback': WINDOWS and LAST_UPDATE.is_file()}
+    if action == 'check-updates':
+        if not WINDOWS:
+            raise Failure('dependency', 'Check system package updates with your package manager.')
+        try:
+            installed, updates = available_updates()
+        except (OSError, ValueError, RuntimeError):
+            raise Failure('dependency', 'Could not check the official downloader releases.') from None
+        return {'tools': installed, 'availableUpdates': updates, 'freeBytes': shutil.disk_usage(SAVES).free,
+                'canRollback': LAST_UPDATE.is_file()}
     if action == 'settings':
         return {key: settings[key] for key in ('workers', 'max_workers', 'fragments', 'reserve_mib', 'adaptive')}
     if action == 'save-settings':
@@ -112,19 +141,28 @@ def run_operation(library, request, stop, cancel):
             raise Failure('dependency', 'Restore system-managed dependencies with your package manager.')
         return {'tools': rollback_dependency_update(), 'canRollback': LAST_UPDATE.is_file()}
     if action == 'open-logs':
-        from music import open_local
         open_local(ROOT / 'logs')
         return {}
     if action == 'open-destination':
-        from music import open_local
-        open_local(SAVES)
+        playlist = selected_playlist(library, request)
+        destination = library.folder(playlist) if playlist else SAVES
+        if not destination.is_dir():
+            raise Failure('path', 'The download destination is currently unavailable.')
+        open_local(destination)
         return {}
     if action == 'verify':
-        verify_library(library, stop)
-        return library_state(library)
+        report = verify_library(library, stop, selected_playlist(library, request))
+        return library_state(library) | {'verification': report, 'paused': stop.is_set()}
     if action == 'clear-queue':
         write_json(QUEUE, [])
         return library_state(library)
+    if action == 'clear-completed-history':
+        removed = library.clear_completed_downloads()
+        return library_state(library) | {'historyRemoved': removed}
+    if action == 'import-tracking':
+        source = (request.get('sourceDatabase') or '').strip().strip('"')
+        imported = import_tracking(library, source)
+        return library_state(library) | {'imported': imported}
 
     profile = profile_for(request)
     urls = request.get('urls', [])
@@ -151,8 +189,8 @@ def run_operation(library, request, stop, cancel):
         title, entries, total = catalog(jobs[0][1], profile, settings, stop)
         return {'title': title, 'accessible': sum(bool(entry[0]) for entry in entries), 'total': total}
     if action == 'repair-artwork':
-        repair_artwork(library, settings, stop, use_profile)
-        return library_state(library)
+        report = repair_artwork(library, settings, stop, use_profile, selected_playlist(library, request))
+        return library_state(library) | {'artwork': report, 'paused': stop.is_set()}
     if action not in ('download', 'resume', 'retry', 'sync', 'upgrade'):
         raise Failure('input', 'Unknown downloader operation.')
     durable = action == 'download'
@@ -166,7 +204,8 @@ def run_operation(library, request, stop, cancel):
     if not jobs:
         raise Failure('input', 'There is no playlist selected for this operation.')
     outcomes = run_queue(library, jobs, action, settings, stop, durable=durable,
-                         profile_resolver=use_profile, dashboard_factory=EventDashboard, event=emit, cancel=cancel)
+                         profile_resolver=use_profile, dashboard_factory=EventDashboard, event=emit, cancel=cancel,
+                         queue_changed=lambda: emit('queue', queue_state(library)))
     return library_state(library) | {'outcomes': outcomes, 'paused': stop.is_set(), 'cancelled': cancel.is_set()}
 
 
@@ -196,30 +235,21 @@ def read_request():
 
 
 def main():
-    from engine import label
     stop, cancel = threading.Event(), threading.Event()
     try:
         line, waiting = read_request()
         request = json.loads(line)
         if (not isinstance(request, dict) or not isinstance(request.get('action'), str)
-                or request.keys() - {'action', 'urls', 'playlist', 'profile', 'browserConsent', 'settings'}):
+                or request.keys() - {'action', 'urls', 'playlist', 'profile', 'browserConsent', 'settings', 'sourceDatabase'}):
             raise Failure('input', 'Invalid downloader request.')
         if (request.get('profile') is not None and not isinstance(request['profile'], str)
-                or request.get('playlist') is not None and not isinstance(request['playlist'], str)):
+                or request.get('playlist') is not None and not isinstance(request['playlist'], str)
+                or request.get('sourceDatabase') is not None and not isinstance(request['sourceDatabase'], str)):
             raise Failure('input', 'Invalid selection.')
         threading.Thread(target=monitor, args=(stop, cancel, waiting), daemon=True).start()
-        for name in ('backups', 'bin', 'cache', 'config', 'logs', 'state', 'temp'):
-            (ROOT / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+        prepare_directories()
         with library_lock(), redirect_stdout(sys.stderr):
-            SAVES.mkdir(mode=0o700, parents=True, exist_ok=True)
-            staging = ROOT / 'temp' / 'tracks'
-            backups = ROOT / 'backups' / 'audio'
-            if SAVES.stat().st_dev != ROOT.stat().st_dev:
-                staging = SAVES / '.spotlabs-download-stage' / 'tracks'
-                backups = SAVES / '.spotlabs-download-stage' / 'backups'
-                if staging.parent.is_symlink() or staging.parent.is_junction():
-                    raise Failure('path', 'The download staging directory is redirected.')
-            library = Library(STATE, SAVES, staging, backups)
+            library = open_library()
             try:
                 for _ in library.recover():
                     pass

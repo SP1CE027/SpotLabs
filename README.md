@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/banner.png" alt="SpotLabs. Beyond streaming."></p>
 
-# SpotLabs v1
+# SpotLabs
 
-The v1.1 development branch adds a downloader bridge, multiple library folders, listening statistics, smart playlists, and basic metadata editing. See [v1.1 development status](docs/DEVELOPMENT-v1.1.md) for current compatibility and build evidence. The download link below is for the existing v1 prerelease.
+The v26.12.8 consolidation is in development. It includes Spicetify Marketplace setup, Downloads, multiple library folders, listening statistics, smart playlists, and basic metadata editing. Check the [feature register](docs/FEATURES.md) and [verification ledger](docs/FEATURE-VERIFICATION.md) for current test coverage. The public download below is the historical v1 prerelease.
 
 SpotLabs adds a native local music library to Spotify Desktop for Windows. Use the note in Spotify's top bar to switch between your library and Spotify's catalogue. Local playback uses libmpv and WASAPI.
 
@@ -13,7 +13,7 @@ SpotLabs adds a native local music library to Spotify Desktop for Windows. Use t
 ## Install
 
 1. Install genuine Win32 Spotify Desktop and open it once.
-2. Run **SpotLabs-v1.exe** from Releases and choose a music folder and an appearance.
+2. Run the installer from its GitHub release and choose a music folder and an appearance.
 3. Open **SpotLabs** from the Windows Start menu and use the note to switch to Local Music.
 
 ![The SpotLabs v1 setup welcome screen](assets/screenshots/installer/01-welcome.jpg)
@@ -43,10 +43,11 @@ Quick access also contains **All Songs**, **Recently played**, and **Liked Songs
 - Use the local queue, Now Playing, lyrics, and floating player with the same playback state.
 - Select the local playback session in Windows media controls for keyboard and system transport. Spotify owns the buttons on its taskbar thumbnail.
 - Choose StarryNight with the Base palette, original Spotify appearance, or existing Spicetify customizations.
+- Use Spicetify Marketplace from Spotify to browse themes, extensions, and snippets. v26.12.8 setup preserves existing Marketplace files. Choose **Spicetify Marketplace themes** in setup to enable Marketplace theme installation.
 
 ## Repair and compatibility
 
-The release accepts signed Win32 Spotify 1.3.10.2586 and 1.3.11.2657. Checks performed on this release are recorded in the [compatibility manifest](compatibility.json). On unsupported updates, the SpotLabs launcher opens Spotify without applying a new patch.
+The historical v1 package accepts signed Win32 Spotify 1.3.10.2586 and 1.3.11.2657. The current Windows preview offers an explicit opt-in for 1.3.12.2781. Check the [compatibility manifest](compatibility.json) for the current approval state. On an unsupported update the launcher opens Spotify without applying a new patch.
 
 Rerun setup for repair or to change the library folder. If setup fails, open the logs under %LOCALAPPDATA%\SpotifyLocalHiFi. Remove **SpotLabs** in Windows Installed Apps to roll back the integration. [Build and recovery instructions](docs/BUILD.md)
 

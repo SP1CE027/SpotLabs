@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
 const source = readFileSync(join(__dirname, "../client/boot.js"), "utf8");
+const shell = readFileSync(join(__dirname, "../client/shell.js"), "utf8");
 const response = value => ({ok:true, json:async () => value});
 const track = {id:"test-track"};
 const library = {version:1, tracks:[track], playlists:[]};
@@ -43,6 +44,60 @@ async function initialize(requests) {
   requests.shift().resolve(response(library));
   await nextTurn();
 }
+
+test("decorative animation preference persists and only resumes while visible", () => {
+  const settings = new Map();
+  const events = new Map();
+  const state = {};
+  let suspended = false;
+  let motionChange;
+  const motion = {matches:true, addEventListener:(_name, callback) => { motionChange = callback; }};
+  const animation = {
+    playState:"running",
+    effect:{target:{closest:() => true, isConnected:true}},
+    play() { this.playState = "running"; },
+    pause() { this.playState = "paused"; }
+  };
+  const document = {
+    hidden:false,
+    documentElement:{classList:{toggle:(_name, value) => { suspended = value; }}},
+    createElement:() => ({}),
+    head:{append() {}},
+    addEventListener:(name, callback) => events.set(name,callback),
+    getAnimations:() => [animation]
+  };
+  const window = {
+    addEventListener() {}, matchMedia:() => motion,
+    LocalHiFi:{subscribe() {}, snapshot:() => state, publish:change => Object.assign(state,change)}
+  };
+  vm.runInNewContext(shell, {
+    window, document, requestAnimationFrame() {},
+    localStorage:{getItem:key => settings.get(key), setItem:(key, value) => settings.set(key,value)},
+    Spicetify:{Platform:{History:{location:{pathname:"/"}}}},
+    MutationObserver:class { observe() {} }
+  });
+  assert.equal(state.decorationsEnabled, false);
+  assert.equal(suspended, true);
+  assert.equal(animation.playState, "paused");
+
+  window.LocalHiFiShell.setDecorationsEnabled(true);
+  assert.equal(settings.get("local-hifi:decorative-animations"), "on");
+  assert.equal(state.decorationsEnabled, true);
+  assert.equal(animation.playState, "running");
+  document.hidden = true;
+  events.get("visibilitychange")();
+  assert.equal(suspended, true);
+  assert.equal(animation.playState, "paused");
+
+  window.LocalHiFiShell.setDecorationsEnabled(false);
+  document.hidden = false;
+  motion.matches = false;
+  motionChange();
+  assert.equal(settings.get("local-hifi:decorative-animations"), "off");
+  assert.equal(state.decorationsEnabled, false);
+  assert.equal(suspended, true);
+  assert.equal(animation.playState, "paused");
+});
 
 test("a stale state poll cannot overwrite a completed Play/Pause command", async () => {
   const {bridge, timers, requests} = setup();

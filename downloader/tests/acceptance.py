@@ -1,13 +1,21 @@
 import csv
+import errno
 import io
+import os
 from pathlib import Path
 import shutil
 import tempfile
+from unittest.mock import patch
+
+from mutagen.oggopus import OggOpus
 
 from dependencies import BIN, ROOT, TOOLS, version, write_json, tool
+import engine
 from engine import Failure, finalize_audio, get_source, parse_playlist, run, ytdlp_args
-from library import Library, SessionLog
-from workflow import AuthWindow, Dashboard, report, run_downloads
+import library as store
+from library import Library, SessionLog, file_identity
+import music
+from workflow import AuthWindow, Dashboard, process_playlist, report, run_downloads, verify_library
 
 
 def check(condition, message):
@@ -29,6 +37,24 @@ def packet_hash(path, directory, stop):
 def media_format(path, identifier, codec, kbps, note=''):
     return {'url': path.as_uri(), 'protocol': 'file', 'format_id': identifier, 'abr': kbps,
             'ext': path.suffix[1:], 'acodec': codec, 'vcodec': 'none', 'format_note': note}
+
+
+def check_linux_firefox_profiles(sandbox):
+    home = sandbox / 'fixture-home'
+    config = sandbox / 'fixture-config'
+    roots = (config / 'mozilla/firefox', home / '.mozilla/firefox',
+             home / '.var/app/org.mozilla.firefox/config/mozilla/firefox', home / 'snap/firefox/common/.mozilla/firefox')
+    expected = []
+    for index, root in enumerate(roots):
+        profile = root / f'fixture-profile-{index}'
+        profile.mkdir(parents=True)
+        (profile / 'cookies.sqlite').touch()
+        (root / 'profiles.ini').write_text(f'[InstallFixture]\nDefault={profile.name}\n[Profile0]\n'
+                                           f'Path={profile.name}\nIsRelative=1\nDefault=1\n', encoding='utf-8')
+        expected.append(str(profile.resolve()))
+    with (patch.object(engine, 'WINDOWS', False), patch.object(Path, 'home', return_value=home),
+          patch.dict(os.environ, {'XDG_CONFIG_HOME': str(config)})):
+        check(engine.firefox_profiles('') == expected, 'Registered Firefox profiles were missing or duplicated.')
 
 
 def acceptance(settings, stop):
@@ -63,6 +89,7 @@ def acceptance(settings, stop):
     logs = ROOT / 'tests' / 'acceptance-logs'
     with tempfile.TemporaryDirectory(prefix='acceptance-', dir=ROOT / 'temp') as folder:
         sandbox = Path(folder)
+        check_linux_firefox_profiles(sandbox)
         assets = sandbox / 'assets'
         assets.mkdir()
         opus, aac, cover = assets / 'tone.opus', assets / 'tone.m4a', assets / 'cover.jpg'
@@ -153,6 +180,57 @@ def acceptance(settings, stop):
             check(not library.recover() and len(list(folder.iterdir())) == 2 and
                   all(library.unchanged(playlist, row) for row in library.tracks(pid)),
                   'Publication journal recovery failed.')
+            track = library.tracks(pid)[0]
+            path = library.track_path(playlist, track)
+            staged = library.track_temp(pid, track['id']) / 'recovery.opus'
+            shutil.copy2(path, staged)
+            with (patch.object(store, 'WINDOWS', False),
+                  patch.object(os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'Fixture filesystem has no links'))):
+                try:
+                    library.publish(playlist, track, staged, track['source'], track['audio'])
+                except OSError as error:
+                    check(error.errno == errno.EOPNOTSUPP, 'Unexpected linking error.')
+                else:
+                    check(False, 'The replacement proceeded on a filesystem that rejected safe moves.')
+            check(library.unchanged(playlist, track) and staged.is_file() and not library.recover(),
+                  'A failed Linux staging attempt moved the original track or lost its recoverable replacement.')
+            scoped = verify_library(library, stop, playlist)
+            check(scoped == {'verified': 2, 'missing': 0, 'needsRepair': 0}, 'Scoped file verification failed.')
+            track = library.tracks(pid)[0]
+            path = library.track_path(playlist, track)
+            without_cover = OggOpus(path)
+            del without_cover['metadata_block_picture']
+            without_cover.save()
+            track['audio']['artwork_present'] = False
+            track['identity'] = file_identity(path)
+            library.put_track(pid, track)
+            with patch.object(music, 'get_artwork', lambda _tid, directory, *_: shutil.copy2(cover, directory / 'cover_source.jpg')):
+                repaired = music.repair_artwork(library, settings, stop, lambda *_: None, playlist)
+            check(repaired == {'repaired': 1, 'total': 1, 'attempted': 1} and library.tracks(pid)[0]['audio']['artwork_present']
+                  and packet_hash(path, assets, stop) == packet_hash(opus, assets, stop),
+                  'Scoped artwork repair did not restore the cover without changing the audio stream.')
+            check(process_playlist(library, pid, url, 'resume', settings, stop, profile_resolver=lambda *_: None,
+                                   dashboard_factory=lambda *args: Dashboard(*args, stream=io.StringIO())) == 'complete',
+                  'Resuming an already verified playlist was not successful.')
+            history, = library.download_history()
+            check(history['status'] == 'complete' and history['playlist'] == pid and history['operation'] == 'resume',
+                  'The real CLI workflow did not persist its operation result.')
+            check(library.clear_completed_downloads() == 1 and not library.download_history() and len(list(folder.iterdir())) == 2,
+                  'Removing completed history affected the audio library.')
+            auth_pid, auth_url = parse_playlist('https://www.youtube.com/playlist?list=PLAuthFixture')
+            auth_playlist = library.plan(auth_pid, auth_url, 'Authentication fixture', [(song_ids[0], 'Fixture')])
+            auth_log = SessionLog(auth_playlist['id'], logs)
+            auth_dashboard = Dashboard(auth_playlist, (1, 1), 1, 0, auth_log, stream=io.StringIO())
+            requests = []
+
+            def require_auth(_directory, track, *_args):
+                requests.append(track['id'])
+                raise Failure('auth', 'The fixture requires authorised sign-in.')
+
+            _, reason = run_downloads(library, auth_playlist, library.tracks(auth_playlist['id']), None,
+                                      settings, stop, auth_log, auth_dashboard, worker=require_auth)
+            check(requests == [song_ids[0]] and 'sign-in' in reason and library.tracks(auth_playlist['id'])[0]['status'] == 'pending',
+                  'An unauthenticated operation retried an access challenge or lost its pending track.')
             diagnostics = {'status': 'passed', 'dependencies': versions, 'authorization': 'local generated audio',
                            'verified_files': 2, 'identical_audio_packet_hashes': True, 'embedded_artwork': 2,
                            'deduplication': True, 'resume_after_file_move': True, 'upgrade_guard': True,
