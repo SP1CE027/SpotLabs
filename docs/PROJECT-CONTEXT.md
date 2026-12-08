@@ -30,6 +30,8 @@ At consolidation intake, public `main` was `e74219a`, public `spotlabs-v1.1` was
 
 Downloads and the Downloads section in Control Centre use the same worker. The table maps each standalone entry to its graphical operation. On Linux, the distribution owns system dependency updates.
 
+On Windows, run `"Music Downloader.cmd" --spotlabs-profile` to open the integrated queue, settings and database from the terminal. That terminal and the graphical worker use the same lock. Exit the terminal menu before starting a graphical download. The default standalone launch continues to use its own profile.
+
 | Option | Downloads control |
 | --- | --- |
 | 01 | Enter one authorized playlist URL, choose a destination, and select **Download**. |

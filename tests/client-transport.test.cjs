@@ -7,6 +7,7 @@ const vm = require("node:vm");
 
 const source = readFileSync(join(__dirname, "../client/boot.js"), "utf8");
 const shell = readFileSync(join(__dirname, "../client/shell.js"), "utf8");
+const client = readFileSync(join(__dirname, "../client/index.js"), "utf8");
 const response = value => ({ok:true, json:async () => value});
 const track = {id:"test-track"};
 const library = {version:1, tracks:[track], playlists:[]};
@@ -44,6 +45,36 @@ async function initialize(requests) {
   requests.shift().resolve(response(library));
   await nextTurn();
 }
+
+test("batch metadata sends only filled fields and retries only failed tracks", async () => {
+  const created = [];
+  const calls = [];
+  let failing = true;
+  vm.runInNewContext(client + "\neditTrackMetadata(bridge, selection);", {
+    Spicetify:{React:{}}, IntersectionObserver:class {},
+    document:{createElement(tag) {
+      const element = {tag, children:[], setAttribute() {}, addEventListener() {}, showModal() {},
+        close() { this.closed = true; }, append(...children) { this.children.push(...children); }};
+      created.push(element);
+      return element;
+    }, querySelector:() => ({append() {}})},
+    selection:[{id:"first"},{id:"second"}], bridge:{editMetadata:async (id, fields) => {
+      calls.push([id, JSON.parse(JSON.stringify(fields))]);
+      if (id === "second" && failing) throw Error("file changed");
+    }}
+  });
+  const form = created.find(item => item.tag === "form");
+  const genre = form.children.find(item => item.tag === "label" && item.textContent === "Genre");
+  genre.children[0].value = "Jazz";
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(calls, [["first",{genre:"Jazz"}],["second",{genre:"Jazz"}]]);
+  assert.match(created.find(item => item.tag === "p").textContent, /1 saved\. 1 failed/);
+  failing = false;
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(calls.at(-1), ["second",{genre:"Jazz"}]);
+  assert.equal(calls.length, 3);
+  assert.equal(created.find(item => item.tag === "dialog").closed, true);
+});
 
 test("decorative animation preference persists and only resumes while visible", () => {
   const settings = new Map();

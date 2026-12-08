@@ -203,15 +203,16 @@ def launch_menu(library, stop):
     while True:
         stop.clear()
         settings = load_settings()
+        destination = settings['destination'] or None
         print(MENU)
         try:
             value = input('Enter an option or paste a playlist URL  ').strip()
             if value in ('00', '0', 'exit', 'quit'):
                 return
             if value.startswith(('https://', 'http://', '"https://', '"http://')):
-                run_queue(library, [parse_playlist(value)], 'download', settings, stop, durable=True)
+                run_queue(library, [parse_playlist(value)], 'download', settings, stop, durable=True, destination=destination)
             elif value in ('01', '1'):
-                run_queue(library, [parse_playlist(input('Playlist URL  '))], 'download', settings, stop, durable=True)
+                run_queue(library, [parse_playlist(input('Playlist URL  '))], 'download', settings, stop, durable=True, destination=destination)
             elif value in ('02', '2'):
                 jobs = []
                 print('Paste one playlist URL per line. Press Enter on a blank line to start.')
@@ -221,7 +222,7 @@ def launch_menu(library, stop):
                     except Failure as error:
                         print(error)
                 if jobs:
-                    run_queue(library, jobs, 'download', settings, stop, durable=True)
+                    run_queue(library, jobs, 'download', settings, stop, durable=True, destination=destination)
             elif value in ('03', '3'):
                 queued = saved_queue()
                 if queued:

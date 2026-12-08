@@ -343,6 +343,9 @@ function LocalLibrary({ bridge }) {
   const albums = openGroups ? [...new Map(filtered.filter(track => track.album).map(track => [albumKey(track),track])).values()].slice(0,6) : [];
   const artists = openGroups ? [...new Set(filtered.map(track => track.artist).filter(Boolean))].slice(0,6) : [];
   const isHome = collection === "home" && !terms.length && !panel;
+  const canEditCollection = connected && !terms.length && filtered.length >= 2 && filtered.length <= 50 &&
+    (collection.startsWith("folder-") || collection.startsWith("album:")) &&
+    filtered.every(track => /\.(flac|mp3|m4a)$/i.test(track.filename) || track.container === "ogg" && ["opus","vorbis"].includes(track.codec));
   const homeAlbums = useMemo(() => isHome ?
     [...new Map(tracks.filter(track=>track.album).map(track=>[albumKey(track),track])).values()].slice(0,8) : [], [tracks,isHome]);
   const homeArtists = useMemo(() => isHome ?
@@ -506,6 +509,8 @@ function LocalLibrary({ bridge }) {
           control(collectionIcon("shuffle"), () => bridge.command("shuffle",{flag:!bridge.snapshot().state?.saved?.shuffle}),
             {className:"lh-action-icon","aria-label":"Shuffle","aria-pressed":Boolean(saved.shuffle),disabled:!connected}),
           selected?.ID.startsWith("folder-") && control("Edit cover", editCover, {className:"lh-chip"}),
+          canEditCollection && control("Edit tags for " + filtered.length + " tracks", () => editTrackMetadata(bridge, filtered),
+            {className:"lh-chip"}),
           !terms.length && (collection.startsWith("album:") || collection.startsWith("artist:")) &&
             control(collectionFavorites?.[collection] ? "Remove favourite" : "Add to favourites", () =>
               bridge.command("favorite-collection", {id:collection, flag:!collectionFavorites?.[collection]}),
@@ -1059,30 +1064,35 @@ function SmartPlaylists({bridge, connected, entries, setEntries, open}) {
 }
 
 function editTrackMetadata(bridge, track) {
+  const batch = Array.isArray(track);
+  let targets = batch ? [...track] : [track];
+  const heading = batch ? "Edit tags for " + targets.length + " tracks" : "Edit track metadata";
   const dialog = document.createElement("dialog");
   dialog.className = "lh-cover-dialog lh-management";
-  dialog.setAttribute("aria-label","Edit track metadata");
+  dialog.setAttribute("aria-label",heading);
   const form = document.createElement("form");
   const title = document.createElement("h2");
-  title.textContent = "Edit track metadata";
+  title.textContent = heading;
   form.append(title);
   const fields = new Map();
   for (const [key,name] of [["title","Title"],["artist","Artist"],["album","Album"],["album_artist","Album artist"],
     ["genre","Genre"],["track","Track number"],["disc","Disc number"],["date","Release year"]]) {
+    if (batch && ["title","track","disc"].includes(key)) continue;
     const label = document.createElement("label");
     label.textContent = name;
     const input = document.createElement("input");
-    input.value = track.tags?.[key] || "";
+    input.value = batch ? "" : track.tags?.[key] || "";
     input.maxLength = 400;
     label.append(input);
     fields.set(key,input);
     form.append(label);
   }
   const status = document.createElement("p");
-  status.textContent = "Saving updates the file on disk. SpotLabs keeps an original copy.";
+  status.textContent = batch ? "Blank fields keep their existing values. SpotLabs saves an original copy of each file." :
+    "Saving updates the file on disk. SpotLabs keeps an original copy.";
   status.setAttribute("role","status");
   const save = document.createElement("button");
-  save.textContent = "Save to file";
+  save.textContent = batch ? "Save to these files" : "Save to file";
   save.type = "submit";
   const cancel = document.createElement("button");
   cancel.textContent = "Cancel";
@@ -1090,17 +1100,21 @@ function editTrackMetadata(bridge, track) {
   cancel.onclick = () => dialog.close();
   form.onsubmit = async event => {
     event.preventDefault();
-    const changed = Object.fromEntries([...fields].filter(([,input])=>input.value!==input.defaultValue)
+    const changed = Object.fromEntries([...fields].filter(([,input])=>batch ? input.value.trim() : input.value!==input.defaultValue)
       .map(([key,input])=>[key,input.value]));
     if (!Object.keys(changed).length) return dialog.close();
     save.disabled = cancel.disabled = true;
-    try {
-      await bridge.editMetadata(track.id,changed);
-      dialog.close();
-    } catch(error) {
-      status.textContent = error.message;
-      save.disabled = cancel.disabled = false;
+    const failed = [];
+    for (const [index, item] of targets.entries()) {
+      if (batch) status.textContent = `Saving ${index+1} of ${targets.length}…`;
+      try { await bridge.editMetadata(item.id,changed); }
+      catch (error) { failed.push({item,message:error.message}); }
     }
+    if (!failed.length) return dialog.close();
+    status.textContent = batch ? `${targets.length-failed.length} saved. ${failed.length} failed. ${failed[0].message}` : failed[0].message;
+    targets = failed.map(({item}) => item);
+    if (batch) save.textContent = "Retry failed files";
+    save.disabled = cancel.disabled = false;
   };
   for(const input of fields.values()) input.defaultValue = input.value;
   dialog.addEventListener("cancel",event=>{if (save.disabled) event.preventDefault();});
