@@ -16,7 +16,8 @@ function Invoke-SpotLabsPreparedTools([string]$DataRoot, [string]$Python, [strin
     $previous = $env:SPOTLABS_DOWNLOADER_DATA
     try {
         $env:SPOTLABS_DOWNLOADER_DATA = $DataRoot
-        & $Python -I -B (Join-Path $ScriptsRoot 'dependencies.py') --install-prepared $Staging
+        $runner = 'import runpy,sys; sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name=''__main__'')'
+        & $Python -I -B -c $runner $ScriptsRoot (Join-Path $ScriptsRoot 'dependencies.py') --install-prepared $Staging
         if ($LASTEXITCODE) { throw 'Downloader update did not pass verification. Previously installed tools were retained or restored.' }
     } finally {
         [Environment]::SetEnvironmentVariable('SPOTLABS_DOWNLOADER_DATA', $previous, 'Process')

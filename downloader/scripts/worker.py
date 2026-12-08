@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from dependencies import LAST_UPDATE, ROOT, STATE, TOOLS, WINDOWS, ensure_dependencies, library_lock, rollback_dependency_update, tool, version, write_json
+from dependencies import LAST_UPDATE, ROOT, STATE, WINDOWS, ensure_dependencies, installed_versions, library_lock, rollback_dependency_update, tool, write_json
 from engine import Failure, catalog, firefox_profiles, parse_playlist, read_cookie_status
 from library import Library, SETTINGS, SessionLog, load_settings
 from music import QUEUE, SAVES, repair_artwork, run_queue, saved_queue
@@ -79,7 +79,7 @@ def run_operation(library, request, stop, cancel):
     if action == 'profiles':
         return profiles()
     if action == 'diagnostics':
-        return {'tools': {name: version(tool(name)) for name in TOOLS},
+        return {'tools': installed_versions(),
                 'freeBytes': shutil.disk_usage(SAVES).free, 'canRollback': WINDOWS and LAST_UPDATE.is_file()}
     if action == 'settings':
         return {key: settings[key] for key in ('workers', 'max_workers', 'fragments', 'reserve_mib', 'adaptive')}

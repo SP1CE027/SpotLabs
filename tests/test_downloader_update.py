@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import subprocess
+import time
 import tempfile
 import threading
 from unittest.mock import patch
@@ -21,6 +23,16 @@ def run(prior, fresh):
         os.environ['SPOTLABS_DOWNLOADER_SAVES'] = str(root / 'generated library')
         import dependencies as deps
         import music
+        from processes import capture_process
+
+        start = time.monotonic()
+        try:
+            capture_process([sys.executable, '-B', '-c', 'import time; time.sleep(60)'],
+                            cwd=root, env=os.environ, timeout=1)
+        except subprocess.TimeoutExpired:
+            assert time.monotonic() - start < 12
+        else:
+            raise AssertionError('A diagnostic process exceeded its deadline')
 
         prepared = root / 'prepared'
         prepared.mkdir()
@@ -77,6 +89,8 @@ def run(prior, fresh):
         manifest_path.write_text(json.dumps(all_tools), encoding='utf-8')
         deps.install_prepared_windows_tools(prepared)
         assert deps.LAST_UPDATE.read_bytes() == last
+        with patch.object(deps, 'version', side_effect=AssertionError('A pinned version should be cached')):
+            assert deps.installed_versions()[source.name] == result[source.name]
 
         stage('0'*64, deps.version(source))
         try:

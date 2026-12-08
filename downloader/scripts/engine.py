@@ -1,13 +1,10 @@
 import configparser
-import ctypes as C
-from ctypes import wintypes as W
 import json
 import os
 from pathlib import Path
 import queue
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -20,7 +17,8 @@ from mutagen.oggvorbis import OggVorbis
 from mutagen import MutagenError
 from base64 import b64encode
 
-from dependencies import BIN, ROOT, SOURCE_ROOT, WINDOWS, CREATE_FLAGS, tool
+from dependencies import BIN, ROOT, SOURCE_ROOT, tool
+from processes import CREATE_FLAGS, WINDOWS, Job, stop_process_tree
 
 
 PLAYLIST_ID = re.compile(r'[A-Za-z0-9_-]{2,160}\Z')
@@ -90,46 +88,6 @@ def child_environment(temp):
     return env
 
 
-class Job:
-    # Closing the job kills yt-dlp and its descendants if the terminal closes.
-    class Limits(C.Structure):
-        _fields_ = [('user_process', C.c_longlong), ('user_job', C.c_longlong),
-                    ('flags', W.DWORD), ('min_working', C.c_size_t), ('max_working', C.c_size_t),
-                    ('active_limit', W.DWORD), ('affinity', C.c_size_t),
-                    ('priority', W.DWORD), ('scheduling', W.DWORD)]
-
-    class IO(C.Structure):
-        _fields_ = [(name, C.c_ulonglong) for name in
-                    ('operations_read', 'operations_write', 'operations_other',
-                     'transfer_read', 'transfer_write', 'transfer_other')]
-
-    if WINDOWS:
-        api = C.WinDLL('kernel32', use_last_error=True)
-        api.CreateJobObjectW.argtypes = [C.c_void_p, W.LPCWSTR]
-        api.CreateJobObjectW.restype = W.HANDLE
-        api.SetInformationJobObject.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD]
-        api.AssignProcessToJobObject.argtypes = [W.HANDLE, W.HANDLE]
-        api.CloseHandle.argtypes = [W.HANDLE]
-
-    def __init__(self, process):
-        class Extended(C.Structure):
-            _fields_ = [('basic', Job.Limits), ('io', Job.IO),
-                        ('process_memory', C.c_size_t), ('job_memory', C.c_size_t),
-                        ('peak_process', C.c_size_t), ('peak_job', C.c_size_t)]
-        self.handle = self.api.CreateJobObjectW(None, None)
-        if self.handle:
-            limits = Extended()
-            limits.basic.flags = 0x2000
-            if not (self.api.SetInformationJobObject(self.handle, 9, C.byref(limits), C.sizeof(limits))
-                    and self.api.AssignProcessToJobObject(self.handle, int(process._handle))):
-                self.close()
-
-    def close(self):
-        if self.handle:
-            self.api.CloseHandle(self.handle)
-            self.handle = None
-
-
 def run(args, cwd, stop, handler=None, timeout=600, env=None):
     if stop.is_set():
         raise Failure('cancelled', 'Paused by user.')
@@ -171,19 +129,10 @@ def run(args, cwd, stop, handler=None, timeout=600, env=None):
                 output.append(line)
         return process.wait(timeout=4), output
     finally:
-        if job:
-            if process.poll() is None and not job.handle:
-                subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
-                               capture_output=True, creationflags=CREATE_FLAGS, timeout=8, check=False)
+        if process.poll() is None or reader.is_alive():
+            stop_process_tree(process, job)
+        elif job:
             job.close()
-        elif process.poll() is None or reader.is_alive():
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
         while reader.is_alive():
             try:
                 messages.get(timeout=0.15)

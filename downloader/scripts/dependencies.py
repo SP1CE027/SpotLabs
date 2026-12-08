@@ -15,11 +15,12 @@ import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 
+from processes import CREATE_FLAGS, WINDOWS, capture_process
+
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get('SPOTLABS_DOWNLOADER_DATA', SOURCE_ROOT)).resolve()
 BIN = ROOT / 'bin'
-WINDOWS = os.name == 'nt'
 if WINDOWS:
     import msvcrt
 else:
@@ -38,7 +39,6 @@ CACHE = ROOT / 'cache' / 'releases'
 JOURNAL = STATE / 'dependency-update.json'
 LAST_UPDATE = STATE / 'dependency-rollback.json'
 VERSIONS = STATE / 'dependencies.json'
-CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOOLS = {
     'yt-dlp.exe': ('--version', r'^20\d{2}\.\d'),
     'ffmpeg.exe': ('-version', r'^ffmpeg version'),
@@ -137,15 +137,34 @@ def version(path):
     if not path.is_file():
         return None
     try:
-        result = subprocess.run([str(path), args], cwd=ROOT, capture_output=True, text=True,
-                                encoding='utf-8', errors='replace', timeout=18, creationflags=CREATE_FLAGS,
-                                env=os.environ | {'TEMP': str(ROOT / 'temp'), 'TMP': str(ROOT / 'temp')})
+        result = capture_process([path, args], cwd=ROOT, timeout=18,
+                                 env=os.environ | {'TEMP': str(ROOT / 'temp'), 'TMP': str(ROOT / 'temp')})
         lines = result.stdout.splitlines()
         if result.returncode == 0 and lines and re.match(pattern, lines[0]):
             return lines[0]
     except (OSError, subprocess.SubprocessError):
         pass
     return None
+
+
+def installed_versions():
+    recorded = json.loads(VERSIONS.read_text(encoding='utf-8')) if VERSIONS.is_file() else {}
+    results = {}
+    uncached = {}
+    for name in TOOLS:
+        path = tool(name)
+        if not path.is_file():
+            results[name] = None
+            continue
+        record = recorded.get(name, {})
+        if record.get('version') and record.get('fingerprint') == fingerprint(path):
+            results[name] = record['version']
+        else:
+            uncached[name] = path
+    if uncached:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(uncached)) as pool:
+            results.update(zip(uncached, pool.map(version, uncached.values())))
+    return results
 
 
 def fingerprint(path):
@@ -194,8 +213,7 @@ def check_extractor():
     env = os.environ.copy()
     env.pop('YTDLP_NO_PLUGINS', None)
     env.update(TEMP=str(ROOT / 'temp'), TMP=str(ROOT / 'temp'))
-    result = subprocess.run([str(arg) for arg in args], cwd=ROOT, capture_output=True, timeout=30,
-                            encoding='utf-8', errors='replace', env=env, creationflags=CREATE_FLAGS)
+    result = capture_process(args, cwd=ROOT, timeout=30, env=env)
     output = result.stdout + result.stderr
     if (result.returncode or 'MD_AUTH missing' not in output or 'MusicRankPP' not in output
             or 'yt_dlp_ejs-' not in output or 'JS runtimes: deno-' not in output):
