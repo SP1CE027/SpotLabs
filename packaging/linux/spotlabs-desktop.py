@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -221,8 +222,14 @@ def launch(policy):
         raise RuntimeError('The private Spotify desktop needs repair.')
     env = dict(os.environ, XDG_CONFIG_HOME=str(PROFILE / 'config'), XDG_DATA_HOME=str(PROFILE / 'data'),
                XDG_CACHE_HOME=str(PROFILE / 'cache'))
-    backend = subprocess.Popen([APP / 'run-backend.sh'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def stop_launch(_signal, _frame):
+        raise KeyboardInterrupt
+
+    backend = None
+    spotify = None
+    handler = signal.signal(signal.SIGTERM, stop_launch)
     try:
+        backend = subprocess.Popen([APP / 'run-backend.sh'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         endpoint = f"http://127.0.0.1:{value['Port']}/v1/health"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         request = urllib.request.Request(endpoint, headers={'Authorization': 'Bearer ' + value['Token'],
@@ -236,11 +243,23 @@ def launch(policy):
                 time.sleep(0.25)
         else:
             raise RuntimeError('The SpotLabs audio backend did not become ready.')
-        subprocess.run([executable], cwd=executable.parent, env=env, check=True)
+        spotify = subprocess.Popen([executable], cwd=executable.parent, env=env)
+        if code := spotify.wait():
+            raise RuntimeError(f'The private Spotify desktop exited with code {code}.')
     finally:
-        if backend.poll() is None:
-            backend.terminate()
-            backend.wait(timeout=10)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            for child in (spotify, backend):
+                if child is None or child.poll() is not None:
+                    continue
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+        finally:
+            signal.signal(signal.SIGTERM, handler)
 
 
 def main():
@@ -274,6 +293,8 @@ def main():
                     if current.is_symlink() and SLOT.fullmatch(str(current.readlink())):
                         current.unlink()
                     print('SpotLabs desktop entry removed. The separate Spotify profile and media were retained.')
+    except KeyboardInterrupt:
+        return
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'{error}\n')
 
