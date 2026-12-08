@@ -30,12 +30,15 @@ $null = New-Item -ItemType Directory -Path (Join-Path $payload 'packaging'),(Joi
 foreach ($file in 'Manage.ps1','README.md','THIRD-PARTY.md','dependencies.json','compatibility.json') {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $payload
 }
+$commit = git -C $project rev-parse --verify HEAD
+if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'The package must identify its source revision.' }
+@{sourceRevision=$commit} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $payload 'build-info.json') -Encoding ascii
 foreach ($folder in 'client','docs','licenses') {
     Copy-Item -LiteralPath (Join-Path $project $folder) -Destination $payload -Recurse
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','PE.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'
@@ -68,7 +71,6 @@ $artifacts = foreach ($name in "SpotLabs-$artifactVersion.exe","SpotLabs-$artifa
     $file = Get-Item -LiteralPath (Join-Path $Output $name)
     [ordered]@{name=$name; bytes=$file.Length; sha256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()}
 }
-$commit = git -C $project rev-parse --verify HEAD 2>$null
 $manifest = [ordered]@{
     product='SpotLabs'; version=$release; artifactVersion=$artifactVersion; windowsVersion=$windowsVersion
     architecture='windows-x64'; sourceRevision=$commit

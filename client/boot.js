@@ -33,7 +33,7 @@
   }
 
   async function request(path, options = {}) {
-    const timeout = AbortSignal.timeout(path.startsWith("metadata/") ? 55000 : /^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : 3500);
+    const timeout = AbortSignal.timeout(/^(metadata|track-cover)\//.test(path) ? 55000 : /^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : path.startsWith("releases?") ? 7000 : 3500);
     const response = await fetch(base + path, {
       ...options, headers: { ...headers, ...options.headers }, credentials: "omit",
       redirect: "error", cache: "no-store", signal: options.signal ? AbortSignal.any([timeout,options.signal]) : timeout
@@ -225,6 +225,7 @@
     installation: installation && Object.freeze(installation),
     command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
+    checkRelease: (installed, preview) => request("releases?" + new URLSearchParams({installed, preview})).then(response => response.json()),
     readMusicRoots: () => request("library-roots").then(response => response.json()),
     saveMusicRoots: roots => request("library-roots", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(roots)
@@ -244,6 +245,9 @@
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(action)
     }).then(response => response.json()),
     saveCover: (id, image) => request("playlist-cover/" + encodeURIComponent(id), {
+      method:"POST", headers:{"Content-Type":"image/png"}, body:image
+    }).then(() => undefined),
+    saveTrackCover: (id, image) => request("track-cover/" + encodeURIComponent(id), {
       method:"POST", headers:{"Content-Type":"image/png"}, body:image
     }).then(() => undefined),
     snapshot: () => status, libraryView: () => libraryView, publish, playPause,

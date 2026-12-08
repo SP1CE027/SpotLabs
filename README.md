@@ -40,6 +40,8 @@ Quick access also contains **All Songs**, **Recently played**, and **Liked Songs
 
 - Play FLAC, Opus, AAC and other supported formats through WASAPI Shared or Exclusive.
 - Select the quality label to inspect the source, decoded PCM, output device, and negotiated format.
+- Enable gapless transitions in Audio Output for compatible tracks played in queue order.
+- Edit tags in FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis. Change embedded cover artwork in FLAC, MP3 and M4A.
 - Use the local queue, Now Playing, lyrics, and floating player with the same playback state.
 - Select the local playback session in Windows media controls for keyboard and system transport. Spotify owns the buttons on its taskbar thumbnail.
 - Choose StarryNight with the Base palette, original Spotify appearance, or existing Spicetify customizations.

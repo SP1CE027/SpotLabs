@@ -23,6 +23,7 @@ type portableSettings struct {
 	Muted   bool
 	Shuffle bool
 	Repeat  string
+	Gapless *bool `json:",omitempty"`
 }
 
 type portableData struct {
@@ -79,8 +80,10 @@ func (p *Player) exportPortable() (portableData, error) {
 	if err != nil {
 		return portableData{}, err
 	}
+	gapless := p.saved.Gapless
 	result := portableData{Version: 1, RootNames: names, Tracks: []portableTrack{}, SmartPlaylists: smart,
-		Settings: portableSettings{p.saved.Volume, p.saved.Muted, p.saved.Shuffle, p.saved.Repeat}}
+		Settings: portableSettings{Volume: p.saved.Volume, Muted: p.saved.Muted, Shuffle: p.saved.Shuffle,
+			Repeat: p.saved.Repeat, Gapless: &gapless}}
 	touched := map[string]bool{}
 	for id := range p.saved.Favorites {
 		touched[id] = true
@@ -167,6 +170,9 @@ func (p *Player) importPortable(data portableData) (int, error) {
 		}
 	}
 	next.Volume, next.Muted, next.Shuffle, next.Repeat = settings.Volume, settings.Muted, settings.Shuffle, settings.Repeat
+	if settings.Gapless != nil {
+		next.Gapless = *settings.Gapless
+	}
 	if err := p.lib.saveSmartPlaylists(data.SmartPlaylists); err != nil {
 		return 0, err
 	}

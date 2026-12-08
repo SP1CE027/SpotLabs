@@ -22,6 +22,8 @@ type Saved struct {
 	Current   string             `json:"current"`
 	Context   string             `json:"context"`
 	Position  float64            `json:"position"`
+	Paused    bool               `json:"paused,omitempty"`
+	Gapless   bool               `json:"gapless,omitempty"`
 	Queue     []string           `json:"queue"`
 	Priority  int                `json:"queuePriority,omitempty"`
 	Previous  []string           `json:"previous"`
@@ -55,11 +57,15 @@ type Diagnostics struct {
 	OutputLayout       string `json:"outputLayout"`
 	InputRate          int    `json:"inputRate"`
 	InputFormat        string `json:"inputFormat"`
+	InputChannels      int    `json:"inputChannels,omitempty"`
+	InputBitrate       int64  `json:"inputBitrate,omitempty"`
 	Mode               string `json:"mode"`
 	Device             string `json:"device"`
 	ReplayGain         string `json:"replayGain"`
 	CustomFilters      string `json:"customFilters"`
 	SignalPath         string `json:"signalPath"`
+	NextTrackPrepared  bool   `json:"nextTrackPrepared,omitempty"`
+	NativeTransition   bool   `json:"nativeTransition,omitempty"`
 }
 
 type State struct {
@@ -80,30 +86,33 @@ type State struct {
 }
 
 type Player struct {
-	listening  listeningLog
-	mu         sync.Mutex
-	mpv        *mpv
-	lib        *Library
-	file       string
-	saved      Saved
-	lastSave   time.Time
-	lastSeen   time.Time
-	background bool
-	started    time.Time
-	session    string
-	revision   uint64
-	active     Track
-	entry      int64
-	loading    bool
-	fileLoaded bool
-	ended      bool
-	lastError  string
-	fallback   bool
-	exclusive  bool
-	device     string
-	retry      int
-	devices    []Device
-	deviceAt   time.Time
+	listening        listeningLog
+	mu               sync.Mutex
+	mpv              *mpv
+	lib              *Library
+	file             string
+	saved            Saved
+	lastSave         time.Time
+	lastSeen         time.Time
+	background       bool
+	started          time.Time
+	session          string
+	revision         uint64
+	active           Track
+	entry            int64
+	successor        nativeSuccessor
+	nativeConsidered bool
+	nativeHandoff    bool
+	loading          bool
+	fileLoaded       bool
+	ended            bool
+	lastError        string
+	fallback         bool
+	exclusive        bool
+	device           string
+	retry            int
+	devices          []Device
+	deviceAt         time.Time
 }
 
 func newPlayer(engine *mpv, library *Library, base string) *Player {
@@ -146,7 +155,8 @@ func (p *Player) state() State {
 	snapshot, _ := p.lib.snapshotFor(0)
 	state := State{Session: p.session, Revision: p.revision, Saved: p.saved, Active: p.active.ID != "", Loading: p.loading, Phase: "stopped", Error: p.lastError, Devices: p.devices, LibraryVersion: snapshot.Version,
 		Diagnostics: Diagnostics{ExclusiveAvailable: platformExclusive, Engine: p.mpv.property("mpv-version"), ReplayGain: p.mpv.property("options/replaygain"),
-			CustomFilters: p.mpv.audioFilters(), SignalPath: "Original file to decoded PCM"}}
+			CustomFilters: p.mpv.audioFilters(), SignalPath: "Original file to decoded PCM",
+			NextTrackPrepared: p.successor.entry != 0, NativeTransition: p.nativeHandoff}}
 	current := p.active
 	if current.ID == "" {
 		current, _ = p.lib.track(p.saved.Current)
@@ -167,6 +177,8 @@ func (p *Player) state() State {
 		d.OutputLayout = p.mpv.property("audio-out-params/channels")
 		d.InputRate = int(p.mpv.number("audio-params/samplerate"))
 		d.InputFormat = p.mpv.property("audio-params/format")
+		d.InputChannels = int(p.mpv.number("audio-params/channel-count"))
+		d.InputBitrate = int64(d.InputRate) * int64(d.InputChannels) * pcmSampleBits(d.InputFormat)
 		if supportsAudioOutput(d.Output) && d.OutputRate > 0 {
 			d.Mode, d.Device = defaultOutputMode, p.device
 			for _, candidate := range p.devices {
@@ -193,6 +205,8 @@ func (p *Player) state() State {
 		state.Phase = "error"
 	case p.ended:
 		state.Phase = "ended"
+	case p.saved.Paused && current.ID != "":
+		state.Phase = "paused"
 	}
 	return state
 }
@@ -252,16 +266,19 @@ func (p *Player) startTrack(track Track, position float64, paused, recoverOutput
 	if position > 0 {
 		options += ",start=" + number(position)
 	}
-	if err := p.mpv.command("loadfile", track.path, "replace", "-1", options); err != nil {
+	if err := p.mpv.loadAudio(track.path, "replace", options); err != nil {
 		return err
 	}
 	p.entry = int64(p.mpv.number("playlist/0/id"))
+	p.successor, p.nativeConsidered, p.nativeHandoff = nativeSuccessor{}, false, false
 	p.fileLoaded = false
 	p.listening.begin(track, position, recoverOutput || (p.active.ID == track.ID && position > 0))
 	p.saved.Current, p.saved.Position = track.ID, position
+	p.saved.Paused = paused
 	p.ended = false
 	p.active, p.loading, p.started = track, true, time.Now()
 	p.lastSeen = time.Now()
+	p.stageNativeSuccessor()
 	p.persist()
 	return nil
 }
@@ -288,6 +305,7 @@ func (p *Player) stop() error {
 	}
 	p.saved.Position = position
 	p.active, p.loading = Track{}, false
+	p.successor, p.nativeConsidered, p.nativeHandoff = nativeSuccessor{}, false, false
 	p.listening.resetSample()
 	p.persist()
 	return nil
@@ -370,8 +388,8 @@ func (p *Player) fallbackOrFail() {
 func (p *Player) tick() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ended, loadedEntry := p.mpv.events()
 	if p.active.ID == "" {
+		p.mpv.events()
 		return
 	}
 	lease := 15 * time.Second
@@ -383,27 +401,11 @@ func (p *Player) tick() {
 		_ = p.stop()
 		return
 	}
-	for _, event := range ended {
-		if p.entry != 0 && event.entry != p.entry {
-			continue
-		}
-		switch event.reason {
-		case 0:
-			if err := p.next(true); err != nil {
-				p.fallbackOrFail()
-			}
-			return
-		case 4, 5:
-			p.fallbackOrFail()
-			return
-		}
+	if p.consumeNativeEvents() {
+		return
 	}
 	ready := supportsAudioOutput(p.mpv.property("current-ao")) && p.mpv.number("audio-out-params/samplerate") > 0
 	if p.loading {
-		if loadedEntry != 0 && (loadedEntry == p.entry || p.mpv.property("path") == p.active.path) {
-			p.fileLoaded = true
-			p.entry = loadedEntry
-		}
 		if !p.fileLoaded || !ready {
 			if time.Since(p.started) > 7*time.Second {
 				p.fallbackOrFail()
@@ -412,6 +414,7 @@ func (p *Player) tick() {
 		}
 		p.loading = false
 	}
+	p.stageNativeSuccessor()
 	if !ready && (p.mpv.property("idle-active") == "yes" || !p.loading) {
 		p.fallbackOrFail()
 		return
@@ -428,12 +431,74 @@ func (p *Player) tick() {
 	}
 }
 
+func (p *Player) consumeNativeEvents() bool {
+	ended, loadedEntry := p.mpv.events()
+	for _, event := range ended {
+		if p.entry != 0 && event.entry != p.entry {
+			continue
+		}
+		switch event.reason {
+		case 0:
+			if p.successor.entry != 0 {
+				if p.adoptNativeSuccessor() {
+					continue
+				}
+				p.skipStaleSuccessor()
+			} else if err := p.next(true); err != nil {
+				p.fallbackOrFail()
+			}
+			return true
+		case 4, 5:
+			p.fallbackOrFail()
+			return true
+		}
+	}
+	if p.loading && loadedEntry != 0 && (loadedEntry == p.entry || p.entry == 0 && p.mpv.property("path") == p.active.path) {
+		p.fileLoaded, p.entry = true, loadedEntry
+	}
+	return false
+}
+
 func (p *Player) isPlaying() bool {
 	return p.mpv.property("pause") == "no" && p.mpv.property("idle-active") == "no"
 }
 
+func (p *Player) setPaused(paused bool) error {
+	if err := p.mpv.command("set", "pause", yesNo(paused)); err != nil {
+		return err
+	}
+	if paused && !p.loading {
+		if position, err := strconv.ParseFloat(p.mpv.property("time-pos"), 64); err == nil && position >= 0 {
+			p.saved.Position = position
+		}
+	}
+	p.saved.Paused = paused
+	p.persist()
+	return nil
+}
+
+func (p *Player) seek(position float64) error {
+	if err := p.mpv.command("seek", number(position), "absolute+exact"); err != nil {
+		return err
+	}
+	p.saved.Position = position
+	p.listening.resetSample()
+	p.persist()
+	return nil
+}
+
 func (p *Player) applyLocked(op operation) error {
 	p.lastSeen = time.Now()
+	if p.active.ID != "" {
+		p.consumeNativeEvents()
+	}
+	switch op.Action {
+	case "queue", "remove", "reorder", "play-queued", "clear", "repeat", "shuffle", "gapless", "next", "previous":
+		if err := p.disarmNativeSuccessor(); err != nil {
+			return err
+		}
+		defer p.stageNativeSuccessor()
+	}
 	switch op.Action {
 	case "play":
 		if _, ok := p.lib.track(op.ID); !ok {
@@ -456,16 +521,16 @@ func (p *Player) applyLocked(op operation) error {
 		return nil
 	case "toggle":
 		if p.active.ID != "" {
-			return p.mpv.command("cycle", "pause")
+			return p.setPaused(p.mpv.property("pause") != "yes")
 		}
 		return p.start(p.saved.Current, p.saved.Position, false, false)
 	case "pause":
 		if p.active.ID != "" {
-			return p.mpv.command("set", "pause", "yes")
+			return p.setPaused(true)
 		}
 	case "resume":
 		if p.active.ID != "" {
-			return p.mpv.command("set", "pause", "no")
+			return p.setPaused(false)
 		}
 		return p.start(p.saved.Current, p.saved.Position, false, false)
 	case "stop":
@@ -484,17 +549,12 @@ func (p *Player) applyLocked(op operation) error {
 		if p.active.ID == "" || p.loading || (op.ID != "" && op.ID != p.active.ID) || op.Value < 0 || op.Value > p.mpv.number("duration") {
 			return errors.New("invalid playback position")
 		}
-		if err := p.mpv.command("seek", number(op.Value), "absolute+exact"); err != nil {
-			return err
-		}
-		p.saved.Position = op.Value
-		p.listening.resetSample()
-		return nil
+		return p.seek(op.Value)
 	case "next":
 		return p.next(false)
 	case "previous":
 		if p.active.ID != "" && (p.saved.Position > 3 || len(p.saved.Previous) == 0) {
-			return p.mpv.command("seek", "0", "absolute+exact")
+			return p.seek(0)
 		}
 		if len(p.saved.Previous) == 0 {
 			return errors.New("no previous track")
@@ -557,6 +617,8 @@ func (p *Player) applyLocked(op operation) error {
 		p.saved.Repeat = op.Text
 	case "shuffle":
 		p.saved.Shuffle = op.Flag
+	case "gapless":
+		p.saved.Gapless = op.Flag
 	case "volume":
 		if op.Value < 0 || op.Value > 100 {
 			return errors.New("volume must be between 0 and 100")

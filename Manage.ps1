@@ -136,7 +136,7 @@ function Restore-BackupResources([string]$Version, [switch]$AuxiliaryOnly) {
     }
 }
 
-function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
+function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client'), [switch]$NoRestart) {
     $version = Confirm-Host
     $backup = Join-Path $base "backup/spotify-$version-original"
     if (!(Test-Path -LiteralPath (Join-Path $backup 'Apps/xpui.spa'))) {
@@ -154,11 +154,21 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
     Copy-Item -LiteralPath (Join-Path $client 'manifest.json'),(Join-Path $client 'index.js'),(Join-Path $client 'style.css') -Destination $customApp -Force
     $settings = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
     $boot = [IO.File]::ReadAllText((Join-Path $client 'boot.js')).Replace('__BRIDGE_PORT__',[string]$settings.Port).Replace('__BRIDGE_TOKEN__',$settings.Token)
+    $support = Get-SpotifyCompatibility $hostFile $compatibility (Get-SpotLabsPreviewVersion)
+    $buildInfo = Join-Path $PSScriptRoot 'build-info.json'
+    $build = if (Test-Path -LiteralPath $buildInfo -PathType Leaf) {
+        $revision = (Get-Content -LiteralPath $buildInfo -Raw | ConvertFrom-Json).sourceRevision
+        if ($revision -cmatch '^[a-f0-9]{40}$') { $revision.Substring(0, 12) }
+    }
     $installation = [ordered]@{
         release = $compatibility.release
         preview = $compatibility.releaseVerified -ne $true
         platform = 'Windows x64'
+        build = $build
         spotify = $version
+        approvedSpotify = [string]$support.Approved
+        spotifySupport = $support.Message
+        spotifyType = Get-SpotifyInstallType $hostFile
         spicetify = ((& $spicetify -v) -join '').Trim()
     } | ConvertTo-Json -Compress
     $boot = $boot.Replace('/* SpotLabs installation metadata */ null', $installation)
@@ -209,7 +219,7 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
         !(Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/extensions/marketplace/extension.js') -PathType Leaf))) {
         throw 'Spicetify did not publish the Marketplace route and extension.'
     }
-    if (!$Packaged) { Invoke-Spicetify @('restart') }
+    if (!$Packaged -and !$NoRestart) { Invoke-Spicetify @('restart') }
 }
 
 switch ($Action) {
@@ -262,12 +272,20 @@ switch ($Action) {
     }
     'Status' {
         $running = Current-Backend | Select-Object -First 1
+        $support = Get-SpotifyCompatibility $hostFile $compatibility (Get-SpotLabsPreviewVersion)
+        $signature = if ($hostFile) {
+            try { Confirm-SpotifySignature $hostFile; 'Valid Spotify AB x64 executable' }
+            catch { $_.Exception.Message }
+        }
         [pscustomobject]@{
             Spotify = $(if(Test-Path -LiteralPath $spotifyExe){ (Get-Item -LiteralPath $spotifyExe).VersionInfo.ProductVersion })
+            SpotifyInstallType = Get-SpotifyInstallType $hostFile
+            SpotifySignature = $signature
+            LatestApprovedSpotify = $support.Approved
             Spicetify = $(if(Test-Path -LiteralPath $spicetify){ & $spicetify -v })
             Client = Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js')
             StartMenuShortcut = (Test-Path -LiteralPath $packagedStartMenuLink) -or (Test-Path -LiteralPath $startMenuLink)
-            Compatibility = (Get-SpotifyCompatibility $hostFile $compatibility (Get-SpotLabsPreviewVersion)).Message
+            Compatibility = $support.Message
             BackendPid = $running.Id
             Startup = [bool](Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $spotLabsRunNames[0] -ErrorAction SilentlyContinue)
             Music = $(if(Test-Path -LiteralPath $config){ (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).Root })
@@ -289,10 +307,12 @@ switch ($Action) {
         Start-Local
         $route = Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js'
         if ((Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui.spa')) -or !(Test-Path -LiteralPath $route)) {
-            Set-Client
-        } else {
-            Start-Process -FilePath $spotifyExe
+            if (Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotifyExe) {
+                throw 'Close Spotify Desktop before reopening SpotLabs to repair its integration.'
+            }
+            Set-Client -NoRestart
         }
+        Start-Process -FilePath $spotifyExe
     }
     'Repair' { $null = Confirm-Host; Start-Local; Set-Client; if (!$Packaged) { Set-LaunchShortcut } }
     'RestorePhase1' {

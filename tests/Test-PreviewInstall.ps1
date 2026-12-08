@@ -111,6 +111,14 @@ try {
         !(Test-Path -LiteralPath $settings.Downloader.Python -PathType Leaf)) {
         throw 'The preview settings, downloader, Local Music route or Marketplace installation were missing.'
     }
+    $boot = Select-String -LiteralPath (Join-Path $localApp 'boot.js') -Pattern '^\s*const installation = (\{.*\});$' | Select-Object -First 1
+    if (!$boot) { throw 'SpotLabs installation information is missing from its client.' }
+    $installedInfo = $boot.Matches[0].Groups[1].Value | ConvertFrom-Json
+    $buildInfo = Get-Content -LiteralPath (Join-Path $payload 'build-info.json') -Raw | ConvertFrom-Json
+    if ($installedInfo.spotify -ne $version -or $installedInfo.spotifyType -ne 'Win32' -or !$installedInfo.preview -or
+        $installedInfo.build -ne $buildInfo.sourceRevision.Substring(0,12) -or !$installedInfo.approvedSpotify) {
+        throw 'The client did not receive the detected Spotify compatibility and package revision.'
+    }
     $backendPath = Join-Path $runtime 'bin/LocalHiFi.exe'
     $backend = Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backendPath | Select-Object -First 1
     if (!$backend) { throw 'The preview backend process did not survive installation.' }

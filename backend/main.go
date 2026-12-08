@@ -143,6 +143,10 @@ func run() (runErr error) {
 	log.Printf("SpotLabs %s ready on loopback port %d (PID %d)", bridgeVersion, config.Port, os.Getpid())
 	library := newLibrary(config.Root, dir, base)
 	downloads := newDownloader(config.Downloader)
+	if downloads.state.Available {
+		library.oggPython = config.Downloader.Python
+		library.oggEditor = filepath.Join(filepath.Dir(config.Downloader.Worker), "ogg_metadata.py")
+	}
 	if _, err := os.Stat(filepath.Join(base, "library-roots.json")); os.IsNotExist(err) && downloads.state.Available && !pathWithin(config.Root, config.Downloader.Saves) {
 		if err := library.addDownloadDirectory(config.Downloader.Saves); err != nil {
 			log.Printf("Downloader library folder could not be registered: %v", err)
@@ -193,6 +197,8 @@ func bridge(ctx context.Context, config Config, address string, library *Library
 			return
 		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/releases":
+			serveReleaseCheck(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
 			respond(w, map[string]string{"version": bridgeVersion, "protocol": bridgeProtocol,
 				"pid": strconv.Itoa(os.Getpid()), "audio": "ready", "session": player.session})
@@ -345,7 +351,23 @@ func bridge(ctx context.Context, config Config, address string, library *Library
 			id := strings.TrimPrefix(r.URL.Path, "/v1/metadata/")
 			// Metadata stream-copy can take longer than ordinary transport requests.
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(55 * time.Second))
-			if err := library.editMetadata(r.Context(), id, fields); err != nil {
+			if err := library.editMetadata(r.Context(), id, fields, nil); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/track-cover/"):
+			if r.Header.Get("Content-Type") != "image/png" {
+				http.Error(w, "A PNG preview is required.", http.StatusUnsupportedMediaType)
+				return
+			}
+			id := strings.TrimPrefix(r.URL.Path, "/v1/track-cover/")
+			cover, err := readSquareCover(http.MaxBytesReader(w, r.Body, 4<<20))
+			if err == nil {
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(55 * time.Second))
+				err = library.editMetadata(r.Context(), id, nil, cover)
+			}
+			if err != nil {
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 				return
 			}

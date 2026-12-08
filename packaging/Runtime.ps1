@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'PE.ps1')
+
 $spotLabsLegacyTaskNames = @('SpotLabs','SpotifyLocalHiFi')
 $spotLabsRunNames = @('SpotLabs.LocalAudio') + $spotLabsLegacyTaskNames
 $spotLabsRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -32,18 +34,7 @@ function Test-SpotLabsRuntime([string]$Directory) {
     foreach ($name in 'LocalHiFi.exe','libmpv-2.dll','ffprobe.exe','ffmpeg.exe') {
         $path = Join-Path $Directory $name
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "The required audio runtime file $name is missing." }
-        $file = [IO.File]::OpenRead($path)
-        $reader = New-Object IO.BinaryReader($file)
-        try {
-            if ($file.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid executable header in $name." }
-            $file.Position = 60
-            $offset = $reader.ReadUInt32()
-            if ($offset -gt $file.Length - 6) { throw "Invalid PE header in $name." }
-            $file.Position = $offset
-            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-                throw "$name is not a Windows x64 binary."
-            }
-        } finally { $reader.Dispose() }
+        if ((Get-WindowsPEMachine $path) -ne 0x8664) { throw "$name is not a Windows x64 binary." }
     }
 }
 

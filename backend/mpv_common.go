@@ -1,14 +1,44 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"unsafe"
 )
+
+func (m *mpv) loadAudio(path, mode, options string) error {
+	version := strings.TrimPrefix(strings.TrimPrefix(m.property("mpv-version"), "mpv "), "v")
+	parts := strings.SplitN(version, ".", 3)
+	if len(parts) == 3 && parts[0] == "0" {
+		if minor, err := strconv.Atoi(parts[1]); err == nil && minor < 38 {
+			return m.command("loadfile", path, mode, options)
+		}
+	}
+	return m.command("loadfile", path, mode, "-1", options)
+}
+
+func pcmSampleBits(format string) int64 {
+	switch strings.TrimSuffix(format, "p") {
+	case "u8", "s8":
+		return 8
+	case "s16":
+		return 16
+	case "s24":
+		return 24
+	case "s32", "float":
+		return 32
+	case "s64", "double":
+		return 64
+	default:
+		return 0
+	}
+}
 
 var safeMpvOptions = [][2]string{
 	{"config", "no"}, {"idle", "yes"}, {"vid", "no"}, {"osc", "no"},
 	{"audio-fallback-to-null", "no"},
 	{"replaygain", "no"}, {"volume", "100"}, {"gapless-audio", "weak"},
+	{"prefetch-playlist", "yes"},
 	{"load-scripts", "no"}, {"ytdl", "no"}, {"audio-file-auto", "no"}, {"autoload-files", "no"},
 	{"sub-auto", "no"}, {"cover-art-auto", "no"}, {"load-unsafe-playlists", "no"},
 	{"demuxer", "lavf"}, {"demuxer-lavf-o", "protocol_whitelist=file"},

@@ -2,13 +2,16 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import wave
 
 
 def wait_for(operation, name):
@@ -23,7 +26,7 @@ def wait_for(operation, name):
     raise AssertionError(f'Timed out waiting for {name}.')
 
 
-def test(bundle):
+def test(bundle, capture_gapless=False):
     with tempfile.TemporaryDirectory(prefix='SpotLabs Linux smoke ') as folder:
         root = Path(folder)
         payload = root / 'payload'
@@ -35,7 +38,21 @@ def test(bundle):
         state = root / 'state/spotlabs'
         music = root / 'Music Library'
         downloads = root / 'Finished Audio'
-        (root / '.asoundrc').write_text('pcm.!default { type null }\n', encoding='utf-8')
+        capture = root / 'captured.pcm'
+        alsa = 'pcm.!default { type null }\n'
+        if capture_gapless:
+            alsa = f'''pcm.!default {{
+  type plug
+  slave {{ pcm "spotlabs_capture" format S16_LE channels 2 rate 44100 }}
+}}
+pcm.spotlabs_capture {{
+  type file
+  slave.pcm "null"
+  file "{capture}"
+  format "raw"
+}}
+'''
+        (root / '.asoundrc').write_text(alsa, encoding='utf-8')
 
         def setup(*options, check=True):
             return subprocess.run(['sh', payload / 'install-backend.sh', *options], env=environment, check=check)
@@ -121,6 +138,8 @@ def test(bundle):
             assert 'SpotLabs Linux fixture' in metadata and 'file://' in metadata, metadata
             assert request(f"art/{tracks[0]['id']}/{tracks[0]['art']}", json_response=False).startswith(b'\xff\xd8')
             print('Verified native output', playing['diagnostics']['outputRate'], playing['diagnostics']['output'])
+            if capture_gapless:
+                test_gapless_capture(album, capture, request)
         finally:
             backend.terminate()
             backend.wait(timeout=5)
@@ -130,7 +149,49 @@ def test(bundle):
         print('Linux package install, upgrade, repair, rollback, worker, playback, MPRIS and removal passed.')
 
 
+def test_gapless_capture(album, capture, request):
+    command = lambda action, **fields: request('command', {'action': action, **fields})
+    command('stop')
+    rate, duration = 44100, 4
+    frames = rate * duration
+    reference = bytearray()
+    for part in range(2):
+        audio = bytearray()
+        for index in range(part * frames, (part + 1) * frames):
+            audio.extend(struct.pack('<hh', int(12000 * math.sin(index * 0.061)),
+                                     int(9325 * math.sin(index * 0.043 + 0.2))))
+        reference.extend(audio)
+        with wave.open(str(album / f'gapless-{part}.wav'), 'wb') as output:
+            output.setparams((2, 2, rate, 0, 'NONE', 'not compressed'))
+            output.writeframes(audio)
+
+    def sequence():
+        ordered = sorted((track for track in request('library')['tracks'] if track['filename'].startswith('gapless-')),
+                         key=lambda track: track['filename'])
+        return ordered if len(ordered) == 2 else None
+
+    ordered = wait_for(sequence, 'gapless wave fixture indexing')
+    command('gapless', flag=True)
+    command('play', id=ordered[0]['id'], queue=[track['id'] for track in ordered[1:]])
+    wait_for(lambda: request('state')['diagnostics'].get('nextTrackPrepared'), 'native prefetch')
+
+    def ended():
+        state = request('state')
+        return state if state['phase'] == 'ended' else None
+
+    final = wait_for(ended, 'end of continuous fixture')
+    assert final['current']['id'] == ordered[1]['id'] and final['saved']['previous'] == [ordered[0]['id']], final['phase']
+    assert final['diagnostics'].get('nativeTransition'), final['diagnostics']
+    actual = capture.read_bytes()
+    if bytes(reference) not in actual:
+        matched = [actual.find(reference[offset:offset + 24000]) for offset in (0, frames * 4)]
+        raise AssertionError(f'ALSA capture did not contain contiguous fixture samples ({len(actual)} bytes, matches {matched}).')
+    print(f'Gapless ALSA capture verified {frames * 2} consecutive stereo frames across the track boundary.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=lambda value: Path(value).resolve(strict=True))
-    test(parser.parse_args().bundle)
+    parser.add_argument('--capture-gapless', action='store_true')
+    args = parser.parse_args()
+    test(args.bundle, args.capture_gapless)

@@ -33,4 +33,6 @@ dbus-run-session -- python3 -I -B tests/test_linux_bundle.py path/to/SpotLabs-v2
 
 The isolated test covers install, reapply, rollback, authenticated IPC, downloader worker startup, FLAC playback through an ALSA null sink, cover art, D-Bus playback state and transport, and removal. A separate Debian 13 run verified systemd startup, authenticated audio readiness, and service removal. ALSA null output does not establish physical device fidelity.
 
+Pass `--capture-gapless` to compare a software ALSA capture against the source's PCM bytes at a compatible track boundary. Enable the application option under Audio Output. SpotLabs prepares the next compatible ordered track in libmpv, using weak gapless mode so format changes can reopen the output. The fixture measures the ALSA stream on Debian. Physical-output measurement remains separate.
+
 On Debian 13, Spicetify `2.46.7` registered the SpotLabs and Marketplace `1.0.12` routes in a private copy of Spotify's signed APT package `1:1.3.4.258.gc60b10b0946a`. The patched copy opened a Spotify window under Xvfb. Package verification showed the original Spotify installation was unchanged. CachyOS or Arch desktop integration, PipeWire device negotiation, authenticated Spotify playback, and Marketplace and theme behavior require separate verification.

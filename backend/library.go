@@ -80,18 +80,19 @@ type librarySnapshot struct {
 }
 
 type Library struct {
-	editMu            sync.Mutex
-	aliasMu           sync.RWMutex
-	aliases           map[string]string
-	root, tools, data string
-	rootsMu           sync.RWMutex
-	extraRoots        []string
-	rescan            chan struct{}
-	mu                sync.RWMutex
-	index             map[string]Track
-	snapshot          librarySnapshot
-	cache             map[string]Track
-	artMu             sync.Mutex
+	editMu               sync.Mutex
+	aliasMu              sync.RWMutex
+	aliases              map[string]string
+	root, tools, data    string
+	rootsMu              sync.RWMutex
+	extraRoots           []string
+	rescan               chan struct{}
+	mu                   sync.RWMutex
+	index                map[string]Track
+	snapshot             librarySnapshot
+	cache                map[string]Track
+	artMu                sync.Mutex
+	oggPython, oggEditor string
 }
 
 func newLibrary(root, tools, data string) *Library {
@@ -103,6 +104,7 @@ func newLibrary(root, tools, data string) *Library {
 	if readJSON(filepath.Join(data, "library.json"), &saved) == nil && saved.Version == 3 && saved.Root == root {
 		for _, entry := range saved.Tracks {
 			t := entry.Track
+			normalizeEditableTags(t.Tags)
 			t.path, t.demux, t.Modified = entry.Path, entry.Demux, entry.Modified
 			lib.cache[entry.Path] = t
 		}
@@ -508,6 +510,7 @@ func (lib *Library) probe(ctx context.Context, root, path string, info fs.FileIn
 	if track.Duration <= 0 {
 		track.Duration, _ = strconv.ParseFloat(result.Format.Duration, 64)
 	}
+	normalizeEditableTags(track.Tags)
 	track.Title, track.Artist, track.Album = track.Tags["title"], track.Tags["artist"], track.Tags["album"]
 	if track.Title == "" {
 		track.Title = strings.TrimSpace(strings.TrimSuffix(track.Filename, filepath.Ext(track.Filename)))

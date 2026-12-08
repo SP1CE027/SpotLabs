@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'PE.ps1')
+
 function Get-SpotLabsSpicetifyDirectory {
     if ($env:SPICETIFY_CONFIG) { return [IO.Path]::GetFullPath($env:SPICETIFY_CONFIG) }
     return Join-Path $env:APPDATA 'spicetify'
@@ -25,10 +27,23 @@ function Find-SpotifyDesktop {
     }
 }
 
+function Get-SpotifyInstallType($File) {
+    if ($File) { return 'Win32' }
+    if ((Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) -and
+        (Get-AppxPackage -Name 'SpotifyAB.SpotifyMusic' -ErrorAction SilentlyContinue)) { return 'Microsoft Store' }
+    return 'Missing'
+}
+
 function Confirm-SpotifySignature($File) {
-    if (!$File) { throw 'Install and open the Win32 Spotify Desktop app from spotify.com. The Microsoft Store build is outside this release.' }
+    if (!$File) {
+        if ((Get-SpotifyInstallType $File) -eq 'Microsoft Store') {
+            throw 'This version of SpotLabs requires Spotify Win32 Desktop. Microsoft Store Spotify is installed.'
+        }
+        throw 'Install and open the genuine Win32 Spotify Desktop app from spotify.com.'
+    }
+    if ((Get-WindowsPEMachine $File.FullName) -ne 0x8664) { throw 'SpotLabs requires the Windows x64 Spotify Desktop executable.' }
     Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
-    $signature = Get-AuthenticodeSignature -FilePath $File.FullName
+    $signature = Get-AuthenticodeSignature -LiteralPath $File.FullName
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Spotify AB(?:,|$)') {
         throw 'Spotify Desktop does not have a valid Spotify AB signature.'
     }

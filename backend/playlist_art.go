@@ -81,21 +81,29 @@ func (lib *Library) renderPlaylistArtwork(ctx context.Context, path, key string)
 	return target, os.Rename(tmp, target)
 }
 
+func readSquareCover(input io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return nil, errors.New("The cover exceeds the upload limit.")
+	}
+	size, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || size.Width != size.Height || size.Width < 1 || size.Width > 720 {
+		return nil, errors.New("The cover must be a square PNG no larger than 720 × 720.")
+	}
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+		return nil, errors.New("The cover image is damaged.")
+	}
+	return data, nil
+}
+
 func (lib *Library) savePlaylistCover(id string, input io.Reader) error {
 	playlist, ok := lib.folderPlaylist(id)
 	if !ok {
 		return errors.New("Choose a folder playlist.")
 	}
-	data, err := io.ReadAll(input)
+	data, err := readSquareCover(input)
 	if err != nil {
-		return errors.New("The cover exceeds the upload limit.")
-	}
-	size, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || size.Width != size.Height || size.Width < 1 || size.Width > 720 {
-		return errors.New("The cover must be a square PNG no larger than 720 × 720.")
-	}
-	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-		return errors.New("The cover image is damaged.")
+		return err
 	}
 	lib.artMu.Lock()
 	defer lib.artMu.Unlock()

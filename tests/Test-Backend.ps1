@@ -208,6 +208,15 @@ try {
     $null = Wait-Until { $s=Request 'library'; if (($s.playlists.Name -contains 'Renamed') -and ($s.playlists.Name -contains 'Empty') -and ($s.playlists.Name -notcontains 'Initial')) {$s} } 'renamed playlist and empty folder'
     Move-Item -LiteralPath (Join-Path $renamed '02.opus') -Destination $other
     $null = Wait-Until { $s=Request 'library'; $p=$s.playlists|Where-Object Name -eq 'Empty'; if ($p.Count -eq 1) {$s} } 'moved track membership'
+    $queue = @($snap.tracks[1..3].id)
+    $null = Request 'command' @{action='play';id=$track.id;queue=$queue;context='fixture-recovery'}
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and !$s.loading -and $s.current.id -eq $track.id) {$s} } 'recovery source playback'
+    $null = Request 'command' @{action='repeat';text='all'}
+    $null = Request 'command' @{action='shuffle';flag=$true}
+    $null = Request 'command' @{action='volume';value=24}
+    $null = Request 'command' @{action='mute';flag=$true}
+    $null = Request 'command' @{action='pause'}
+    $null = Request 'command' @{action='seek';id=$track.id;value=11}
     $process | Stop-Process
     $process | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
     $process = Start-Backend
@@ -215,6 +224,14 @@ try {
     Require (!$state.active -and !$state.playing -and $state.saved.favorites.($track.id)) 'restart state and no automatic playback'
     $restored = Wait-Until { $s=Request 'library'; if ($s.tracks.Count -eq $expectedTracks) {$s} } 'restart library'
     Require (($restored.tracks | Where-Object title -eq 'Acceptance FLAC').id -eq $track.id) 'consistent file identity through rename'
+    $state = Request 'state'
+    Require ($state.current.id -eq $track.id -and $state.phase -eq 'paused' -and !$state.active -and !$state.playing) 'paused selection after abrupt restart'
+    Require ([Math]::Abs($state.saved.position-11) -lt .05 -and ($state.saved.queue -join ',') -eq ($queue -join ',')) 'saved seek and queue order after abrupt restart'
+    Require ($state.saved.context -eq 'fixture-recovery' -and $state.saved.repeat -eq 'all' -and $state.saved.shuffle -and $state.saved.muted -and $state.saved.volume -eq 24) 'playback preferences after abrupt restart'
+    $null = Request 'command' @{action='resume'}
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and $s.current.id -eq $track.id -and $s.saved.position -gt 11.15 -and $s.saved.position -lt 14) {$s} } 'explicit resume at saved position'
+    $null = Request 'command' @{action='stop'}
+    $results.Add([pscustomobject]@{Check='Paused session recovery';Result='Selection, position, queue, context and preferences restored without autoplay'})
     Remove-Item -LiteralPath (Join-Path $other '02.opus')
     Remove-Item -LiteralPath $other
     $null = Wait-Until { $s=Request 'library'; if ($s.tracks.Count -eq ($expectedTracks-1) -and $s.playlists.Name -notcontains 'Empty') {$s} } 'file and playlist removal'
@@ -234,6 +251,30 @@ try {
         if ($s.playing -and $s.diagnostics.mode -eq 'Shared' -and $s.error -match 'unavailable') {$s}
     } 'unavailable-device Shared fallback'
     $results.Add([pscustomobject]@{Check='Output fallback';ActualMode=$fallback.diagnostics.mode;OutputHz=$fallback.diagnostics.outputRate;Message=$fallback.error})
+    $null = Request 'command' @{action='stop'}
+    $null = Request 'command' @{action='output';text='auto';flag=$false}
+    $null = Request 'command' @{action='repeat';text='off'}
+    $null = Request 'command' @{action='shuffle';flag=$false}
+    $null = Request 'command' @{action='gapless';flag=$true}
+    foreach ($number in 1..3) {
+        Encode @('-i',$source,'-ss',[string](4*($number-1)),'-t','4','-c:a','flac',(Join-Path $renamed "gapless-$number.flac"))
+    }
+    $sequence = Wait-Until {
+        $candidates = @( (Request 'library').tracks | Where-Object filename -like 'gapless-*.flac' | Sort-Object filename )
+        if ($candidates.Count -eq 3) { $candidates }
+    } 'compatible gapless tracks'
+    $null = Request 'command' @{action='play';id=$sequence[0].id;queue=@($sequence[1..2].id)}
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and $s.diagnostics.nextTrackPrepared) {$s} } 'native prefetch of queued successor'
+    $null = Request 'command' @{action='pause'}
+    $changed = Request 'command' @{action='reorder';id=$sequence[2].id;index=1;value=-1}
+    Require ($changed.saved.queue[0] -eq $sequence[2].id -and $changed.diagnostics.nextTrackPrepared) 'replacement of the prepared successor after queue reorder'
+    $null = Request 'command' @{action='resume'}
+    $handoff = Wait-Until { $s=Request 'state'; if ($s.playing -and $s.current.id -eq $sequence[2].id -and $s.diagnostics.nativeTransition) {$s} } 'libmpv automatic transition to reordered track'
+    Require ($handoff.saved.previous[-1] -eq $sequence[0].id -and $handoff.saved.queue[0] -eq $sequence[1].id) 'history and queue after the native transition'
+    Require ($handoff.diagnostics.inputRate -eq 96000 -and $handoff.diagnostics.inputChannels -eq 2 -and $handoff.diagnostics.inputBitrate -gt 0) 'measured decoded PCM diagnostics'
+    $null = Wait-Until { $s=Request 'state'; if ($s.playing -and $s.current.id -eq $sequence[1].id -and $s.diagnostics.nativeTransition) {$s} } 'second libmpv automatic transition'
+    $null = Request 'command' @{action='stop'}
+    $results.Add([pscustomobject]@{Check='Native gapless queue';Result='libmpv prepared, reordered and transitioned across compatible local files. Physical silence was not measured.'})
     $results | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $base 'results.json')
     $results | Format-List
     "Results file $base\results.json"

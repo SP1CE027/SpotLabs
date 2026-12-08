@@ -211,6 +211,8 @@ function LocalLibrary({ bridge }) {
   function trackMenu(anchor, track, point) {
     if (!anchor) return;
     const liked = Boolean(saved.favorites?.[track.id]);
+    const artworkEditable = /\.(flac|mp3|m4a)$/i.test(track.filename);
+    const tagsEditable = artworkEditable || track.container === "ogg" && ["opus","vorbis"].includes(track.codec);
     const items = [
       {title:"Play next", onClick:() => bridge.command("queue",{id:track.id,flag:true})},
       {title:"Add to queue", onClick:() => bridge.command("queue",{id:track.id})},
@@ -218,7 +220,9 @@ function LocalLibrary({ bridge }) {
       ...(track.folder ? [{title:"Open local folder collection", onClick:() => choose(track.folder)}] : []),
       ...(track.artist ? [{title:"Go to local artist", onClick:() => choose("artist:"+track.artist)}] : []),
       ...(track.album ? [{title:"Go to local album", onClick:() => choose("album:"+albumKey(track))}] : []),
-      ...(/\.(flac|mp3|m4a)$/i.test(track.filename) ? [{title:"Edit track metadata", onClick:()=>editTrackMetadata(bridge,track)}] : []),
+      ...(tagsEditable ? [{title:"Edit track metadata", onClick:()=>editTrackMetadata(bridge,track)}] : []),
+      ...(artworkEditable ? [{title:"Change embedded artwork", onClick:() =>
+        showCoverEditor("Change embedded artwork", image => bridge.saveTrackCover(track.id, image))}] : []),
       {title:"Audio file information", onClick:() => showTrackInfo(track)}
     ];
     window.LocalHiFiShell?.showMenu(anchor, "Actions for "+track.title, items, point);
@@ -254,13 +258,17 @@ function LocalLibrary({ bridge }) {
   }
 
   function editCover() {
+    showCoverEditor("Edit playlist cover", image => bridge.saveCover(selected.ID, image));
+  }
+
+  function showCoverEditor(label, saveImage) {
     const dialog = document.createElement("dialog");
     dialog.className = "lh-cover-dialog";
-    dialog.setAttribute("aria-label", "Edit playlist cover");
+    dialog.setAttribute("aria-label", label);
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "image/png,image/jpeg,image/webp";
-    input.setAttribute("aria-label", "Choose a playlist image");
+    input.setAttribute("aria-label", "Choose a cover image");
     const preview = document.createElement("canvas");
     preview.hidden = true;
     preview.setAttribute("aria-label", "Square crop preview");
@@ -303,7 +311,7 @@ function LocalLibrary({ bridge }) {
       try {
         const image = await new Promise(resolve => preview.toBlob(resolve, "image/png"));
         if (!image) throw Error("The preview could not be saved.");
-        await bridge.saveCover(selected.ID, image);
+        await saveImage(image);
         dialog.close();
       } catch (error) {
         status.textContent = error.message;
@@ -311,6 +319,7 @@ function LocalLibrary({ bridge }) {
       }
     };
     dialog.append(input, preview, status, save, close);
+    dialog.addEventListener("cancel", event => { if (input.disabled) event.preventDefault(); });
     dialog.addEventListener("close", () => dialog.remove(), {once:true});
     document.querySelector(".lh-app").append(dialog);
     dialog.showModal();
@@ -384,13 +393,17 @@ function LocalLibrary({ bridge }) {
             ...((state?.devices || []).map(device => h("option", {key:device.id,value:device.id}, device.name))))),
           diagnostics.exclusiveAvailable !== false && h("label", null, "Requested mode", h("select", {value:availableMode ? "exclusive" : "shared", onChange:event=>setMode(event.target.value==="exclusive")},
             h("option", {value:"shared"}, "WASAPI Shared"),h("option", {value:"exclusive"}, "WASAPI Exclusive"))),
-          control("Apply output", () => bridge.command("output",{text:availableEndpoint,flag:availableMode}), {className:"lh-primary", disabled:!connected})
+          control("Apply output", () => bridge.command("output",{text:availableEndpoint,flag:availableMode}), {className:"lh-primary", disabled:!connected}),
+          h("label", null, h("input", {type:"checkbox", checked:Boolean(saved.gapless), disabled:!connected,
+            onChange:event=>bridge.command("gapless",{flag:event.target.checked})}), " Gapless for compatible tracks in queue order")
         ),
         h("dl", { className:"lh-diagnostics" },
           h("dt", null, "Source"),
           h("dd", null, current ? [current.filename,bridge.quality(current),current.container,current.channels && current.channels+" channels"].filter(Boolean).join(" · ") : "Play a track to inspect"),
           h("dt", null, "Decoded PCM"),
-          h("dd", null, diagnostics.inputRate ? [diagnostics.inputRate+" Hz",diagnostics.inputFormat].filter(Boolean).join(" · ") : "Unavailable"),
+          h("dd", null, diagnostics.inputRate ? [diagnostics.inputRate+" Hz",diagnostics.inputFormat,
+            diagnostics.inputChannels && diagnostics.inputChannels+" channels",
+            diagnostics.inputBitrate && Math.round(diagnostics.inputBitrate/1000)+" kbps PCM"].filter(Boolean).join(" · ") : "Unavailable"),
           h("dt", null, "Negotiated engine output"),
           h("dd", null, diagnostics.outputRate ? [diagnostics.output.toUpperCase()+" "+diagnostics.mode,diagnostics.outputRate+" Hz",diagnostics.outputFormat,diagnostics.outputLayout].filter(Boolean).join(" · ") : "No active output"),
           diagnostics.device && h("dt", null, "Output device"),
@@ -405,6 +418,9 @@ function LocalLibrary({ bridge }) {
           h("dd", null, diagnostics.customFilters || "Unavailable"),
           h("dt", null, "Signal path"),
           h("dd", null, diagnostics.signalPath || "Unavailable"),
+          saved.gapless && h("dt", null, "Native transition"),
+          saved.gapless && h("dd", null, diagnostics.nextTrackPrepared ? "Next compatible track prepared" :
+            diagnostics.nativeTransition ? "Current track began in the native queue" : "Waiting for compatible queued tracks"),
           h("dt", null, "Engine"),
           h("dd", null, diagnostics.engine || "libmpv")
         )
@@ -567,12 +583,44 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
         " StarryNight decorative animations"),
       Spicetify.Config?.custom_apps?.includes("marketplace") &&
         control("Spicetify Marketplace", () => Spicetify.Platform.History.push("/marketplace"), {className:"lh-chip"})),
+    installation && h(SpotLabsUpdates, {bridge, connected, installation}),
     installation && h("section", null,
       h("h2", null, "About"),
       h("p", null, "SpotLabs " + installation.release + (installation.preview ? " preview" : "") + " · Beyond streaming."),
       h("p", null, [installation.platform, "Spotify " + installation.spotify, "Spicetify " + installation.spicetify].join(" · ")),
+      installation.build && h("p", null, "Build " + installation.build),
       h("p", null, "SpotLabs is an unofficial integration for Spotify Desktop."),
       h("a", {href:"https://github.com/SP1CE027/SpotLabs", target:"_blank", rel:"noreferrer"}, "Project and third-party notices")));
+}
+
+function SpotLabsUpdates({bridge, connected, installation}) {
+  const [result, setResult] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  async function check() {
+    setChecking(true);
+    setError("");
+    setResult(null);
+    try { setResult(await bridge.checkRelease(installation.release, installation.preview)); }
+    catch (failure) { setError(failure.message); }
+    finally { setChecking(false); }
+  }
+  const messages = {
+    unpublished: "No stable date-versioned SpotLabs release is published.",
+    current: "This build is at least as recent as the latest stable release.",
+    available: result?.tag + " is available for this platform.",
+    missingPackage: result?.tag + " has no stable package listed for this platform."
+  };
+  return h("section", null,
+    h("h2", null, "Updates"),
+    installation.spotifySupport && h("p", null, installation.spotifySupport),
+    installation.approvedSpotify && h("p", null, "Latest Spotify build approved for stable use: " + installation.approvedSpotify),
+    installation.spotifyType && h("p", null, "Spotify installation: " + installation.spotifyType),
+    control(checking ? "Checking…" : "Check for SpotLabs releases", check, {className:"lh-chip", disabled:!connected || checking}),
+    (error || result) && h("p", {role:"status"}, error || messages[result.status]),
+    result?.page && h("a", {href:result.page, target:"_blank", rel:"noreferrer"}, "View release on GitHub"),
+    result?.notes && h("details", null, h("summary", null, "Release notes"),
+      h("p", {style:{whiteSpace:"pre-wrap"}}, result.notes)));
 }
 
 function DownloadCentre({bridge, connected}) {

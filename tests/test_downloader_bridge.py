@@ -91,15 +91,15 @@ def verify(bundle, python, worker):
             "Python": str(python), "Worker": str(worker), "Data": str(profile / "downloader"), "Saves": str(library)
         }}), encoding="utf-8")
 
-        def request(path, body=None, key=token, read_json=True):
+        def request(path, body=None, key=token, read_json=True, content_type="application/json"):
             port = json.loads(config.read_text(encoding="utf-8"))["Port"]
             if port == 0:
                 raise ConnectionRefusedError("backend has not assigned its port")
             req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/{path}",
-                                         None if body is None else json.dumps(body).encode(),
+                                         body if isinstance(body, bytes) or body is None else json.dumps(body).encode(),
                                          headers={"Authorization": "Bearer " + key, "Origin": "https://xpui.app.spotify.com",
-                                                  "Content-Type": "application/json"})
-            with opener.open(req, timeout=55 if path.startswith("metadata/") else 2) as response:
+                                                  "Content-Type": content_type})
+            with opener.open(req, timeout=55 if path.startswith(("metadata/", "track-cover/")) else 2) as response:
                 return json.load(response) if read_json else response.status
 
         command = [str(bundle / "LocalHiFi.exe"), "--data", str(profile)]
@@ -119,6 +119,13 @@ def verify(bundle, python, worker):
                     raise AssertionError("Accepted bad authentication")
                 except urllib.error.HTTPError as error:
                     assert error.code == 401
+
+                for key, expected in (("invalid", 401), (token, 400)):
+                    try:
+                        request("releases?installed=unknown", key=key)
+                        raise AssertionError("Accepted unauthorized or invalid release check")
+                    except urllib.error.HTTPError as error:
+                        assert error.code == expected
 
                 def run(body):
                     request("downloads", body)
@@ -206,10 +213,75 @@ def verify(bundle, python, worker):
                 request("command", {"action": "favorite", "id": after["id"], "flag": False})
                 assert request("portable", backup)["unmatched"] == 0
                 assert request("state")["saved"]["favorites"][after["id"]]
+                verify_metadata_formats(secondary, request, wait_track, ffmpeg, python)
                 print("Downloader IPC, saved queue, scoped verification, history deletion, standalone tracking import, extra library indexing, metadata and favorites passed.")
             finally:
                 process.terminate()
                 process.wait(timeout=10)
+
+
+def verify_metadata_formats(folder, request, wait_track, ffmpeg, python):
+    def run_media(*args):
+        return subprocess.check_output([ffmpeg, "-nostdin", "-v", "error", *map(str, args)])
+
+    def packet_hash(path):
+        return run_media("-i", path, "-map", "0:a", "-c:a", "copy", "-f", "streamhash", "-hash", "sha256", "-")
+
+    covers = [run_media("-f", "lavfi", "-i", f"color={color}:size=64x64", "-frames:v", "1",
+                        "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-") for color in ("blue", "red")]
+    fields = {"title": "Edited fixture", "artist": "Changed artist", "album": "Changed album",
+              "album_artist": "Album artist", "genre": "Fixture", "track": "4/9", "disc": "1/2", "date": "2026"}
+
+    decorate_ogg = """import base64, sys
+from mutagen import File
+from mutagen.flac import Picture
+media = File(sys.argv[1]); cover = Picture()
+cover.type = 3; cover.mime = 'image/png'; cover.width = cover.height = 64; cover.depth = 24
+cover.data = sys.stdin.buffer.read()
+media['METADATA_BLOCK_PICTURE'] = [base64.b64encode(cover.write()).decode()]
+media.save()
+"""
+    for extension, encoder in (("opus", "libopus"), ("ogg", "libvorbis"), ("flac", "flac"),
+                               ("mp3", "libmp3lame"), ("m4a", "aac")):
+        path = folder / f"metadata.{extension}"
+        run_media("-f", "lavfi", "-i", "sine=frequency=500:duration=1", "-c:a", encoder,
+                  "-metadata", "comment=Keep this tag", path)
+        original = path.read_bytes()
+        audio = packet_hash(path)
+        entry = wait_track(lambda track: track["filename"] == path.name)
+        endpoint = f"metadata/{entry['id']}"
+        request(endpoint, fields, read_json=False)
+        updated = wait_track(lambda track: track["id"] == entry["id"] and track["title"] == fields["title"])
+        assert all(updated["tags"][key] == value for key, value in fields.items())
+        assert updated["tags"]["comment"] == "Keep this tag" and packet_hash(path) == audio
+        backup_files = (folder / ".spotlabs-metadata").glob(f"original-*.{extension}")
+        assert any(backup.read_bytes() == original for backup in backup_files)
+
+        artwork = f"track-cover/{entry['id']}"
+        fingerprint = path.read_bytes()
+        for image in (b"invalid image", covers[0]) if extension in ("opus", "ogg") else (b"invalid image",):
+            try:
+                request(artwork, image, read_json=False, content_type="image/png")
+                raise AssertionError("Accepted invalid or unsupported artwork")
+            except urllib.error.HTTPError as error:
+                assert error.code == 422
+            assert path.read_bytes() == fingerprint
+        if extension in ("opus", "ogg"):
+            subprocess.run([str(python), "-I", "-B", "-c", decorate_ogg, str(path)], input=covers[0], check=True)
+            entry = wait_track(lambda track: track["id"] == entry["id"] and track["picture"])
+            request(endpoint, {"title": "Edited with existing artwork"}, read_json=False)
+            wait_track(lambda track: track["id"] == entry["id"] and track["title"] == "Edited with existing artwork")
+            actual = run_media("-i", path, "-map", "0:v:disp:attached_pic", "-c:v", "copy", "-f", "image2pipe", "-")
+            assert actual == covers[0] and packet_hash(path) == audio
+            continue
+        for cover in covers:
+            request(artwork, cover, read_json=False, content_type="image/png")
+            updated = wait_track(lambda track: track["id"] == entry["id"] and track["picture"]
+                                 and track["art"] != updated["art"])
+            actual = run_media("-i", path, "-map", "0:v:disp:attached_pic", "-c:v", "copy", "-f", "image2pipe", "-")
+            assert actual == cover and packet_hash(path) == audio
+            assert len(updated["art"]) > 0
+    print("All eight tags preserved in five formats. Ogg covers survived tag edits. Artwork replacement passed in FLAC, MP3 and M4A.")
 
 
 if __name__ == "__main__":

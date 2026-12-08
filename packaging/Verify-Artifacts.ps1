@@ -34,8 +34,8 @@ foreach ($artifact in $artifacts) {
     $file = Get-Item -LiteralPath (Join-Path $Output $name)
     if ($file.PSIsContainer -or $file.Length -ne $artifact.bytes) { throw "Size mismatch for $name." }
     $requiredEntries = switch -Regex ($name) {
-        '\.zip$' { 'Manage.ps1'; 'bin/LocalHiFi.exe'; 'packaging/Install-SpotLabs.ps1'; 'downloader/scripts/worker.py' }
-        '\.tar\.gz$' { 'bin/spotlabs-backend'; 'install-backend.sh'; 'manage-backend.py'; 'downloader/scripts/worker.py' }
+        '\.zip$' { 'Manage.ps1'; 'build-info.json'; 'bin/LocalHiFi.exe'; 'packaging/Install-SpotLabs.ps1'; 'packaging/PE.ps1'; 'downloader/scripts/worker.py'; 'downloader/scripts/ogg_metadata.py' }
+        '\.tar\.gz$' { 'bin/spotlabs-backend'; 'install-backend.sh'; 'manage-backend.py'; 'downloader/scripts/worker.py'; 'downloader/scripts/ogg_metadata.py' }
     }
     if (!$requiredEntries) { continue }
     $entries = & tar -tf $file.FullName | ForEach-Object { $_.Replace('\','/') -replace '^\./', '' }

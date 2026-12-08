@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +16,61 @@ import (
 
 var editableTags = []string{"title", "artist", "album", "album_artist", "genre", "track", "disc", "date"}
 
-func metadataSupported(filename string) bool {
+var editableTagAliases = map[string][]string{
+	"album_artist": {"albumartist", "album artist"},
+	"track":        {"tracknumber"},
+	"disc":         {"discnumber", "disknumber"},
+	"date":         {"year"},
+}
+
+func normalizeEditableTags(tags map[string]string) {
+	for key, aliases := range editableTagAliases {
+		for _, alias := range aliases {
+			if tags[key] == "" && tags[alias] != "" {
+				tags[key] = tags[alias]
+			}
+		}
+	}
+}
+
+// FFmpeg exposes Ogg picture comments as video packets, but the Ogg muxer cannot copy those packets.
+func (lib *Library) writeOggTags(ctx context.Context, source, destination string, fields map[string]string) error {
+	if lib.oggPython == "" || lib.oggEditor == "" {
+		return errors.New("editing Ogg tags with embedded artwork requires the installed SpotLabs Python runtime")
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := io.Copy(output, input)
+	if closeErr := output.Close(); writeErr != nil || closeErr != nil {
+		return errors.New("could not stage an editable copy of the Ogg file")
+	}
+	changes := make(map[string]string, len(fields))
+	for key, value := range fields {
+		for _, alias := range editableTagAliases[key] {
+			changes[alias] = ""
+		}
+		changes[key] = strings.TrimSpace(value)
+	}
+	payload, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	command := privateCommand(ctx, lib.oggPython, "-I", "-B", lib.oggEditor, destination)
+	command.Stdin = bytes.NewReader(payload)
+	if err := command.Run(); err != nil {
+		return errors.New("the Ogg tags and artwork could not be preserved on the edited copy")
+	}
+	return nil
+}
+
+func artworkEditable(filename string) bool {
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".flac", ".mp3", ".m4a":
 		return true
@@ -22,8 +78,8 @@ func metadataSupported(filename string) bool {
 	return false
 }
 
-func (lib *Library) editMetadata(ctx context.Context, id string, fields map[string]string) error {
-	if len(fields) == 0 || len(fields) > len(editableTags) {
+func (lib *Library) editMetadata(ctx context.Context, id string, fields map[string]string, cover []byte) error {
+	if len(fields) == 0 && len(cover) == 0 || len(fields) > len(editableTags) {
 		return errors.New("enter at least one metadata field")
 	}
 	for key, value := range fields {
@@ -34,8 +90,15 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 	lib.editMu.Lock()
 	defer lib.editMu.Unlock()
 	track, exists := lib.track(id)
-	if !exists || !metadataSupported(track.path) {
-		return errors.New("metadata editing is available for FLAC, MP3 and M4A files")
+	if !exists {
+		return errors.New("the track is no longer in the library")
+	}
+	ogg := track.Container == "ogg" && (track.Codec == "opus" || track.Codec == "vorbis")
+	if len(cover) > 0 && !artworkEditable(track.path) {
+		return errors.New("embedded artwork editing is available for FLAC, MP3 and M4A files")
+	}
+	if !ogg && !artworkEditable(track.path) {
+		return errors.New("metadata editing is available for FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis files")
 	}
 	root := lib.rootForPath(track.path)
 	info, err := lib.checkedMusicPath(track.path)
@@ -61,15 +124,44 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 	defer cancel()
 	input := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "file",
 		"-format_whitelist", audioFormats, "-i", track.path}
-	args := append(slices.Clone(input), "-map", "0", "-map_metadata", "0", "-c", "copy", "-y")
+	args := slices.Clone(input)
+	if len(cover) > 0 {
+		image, err := os.CreateTemp(hidden, "pending-cover-*.png")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(image.Name())
+		_, writeErr := image.Write(cover)
+		closeErr := image.Close()
+		if writeErr != nil || closeErr != nil {
+			return errors.New("the artwork could not be staged")
+		}
+		args = append(args, "-protocol_whitelist", "file", "-f", "png_pipe", "-i", image.Name(),
+			"-map", "1:v:0", "-map", "0", "-map", "-0:v:disp:attached_pic?", "-disposition:v:0", "attached_pic",
+			"-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)")
+	} else {
+		args = append(args, "-map", "0")
+	}
+	args = append(args, "-map_metadata", "0", "-c", "copy", "-y")
+	metadataFlag := "-metadata"
+	if ogg {
+		metadataFlag = "-metadata:s:a"
+	}
 	for _, key := range editableTags {
 		if value, ok := fields[key]; ok {
-			args = append(args, "-metadata", key+"="+value)
+			for _, alias := range editableTagAliases[key] {
+				args = append(args, metadataFlag, alias+"=")
+			}
+			args = append(args, metadataFlag, key+"="+strings.TrimSpace(value))
 		}
 	}
 	args = append(args, output.Name())
 	ffmpeg := mediaTool(lib.tools, "ffmpeg")
-	if err := privateCommand(ctx, ffmpeg, args...).Run(); err != nil {
+	if ogg && track.Picture {
+		if err := lib.writeOggTags(ctx, track.path, output.Name(), fields); err != nil {
+			return err
+		}
+	} else if err := privateCommand(ctx, ffmpeg, args...).Run(); err != nil {
 		return errors.New("the metadata could not be written to a copy of this file")
 	}
 	fingerprint := func(path string) ([]byte, error) {
@@ -90,8 +182,13 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 		return err
 	}
 	updated, err := lib.probe(ctx, root, output.Name(), staged)
-	if err != nil || track.Picture && !updated.Picture {
+	if err != nil || (track.Picture || len(cover) > 0) && !updated.Picture {
 		return errors.New("the edited file did not pass validation")
+	}
+	for key, value := range fields {
+		if updated.Tags[key] != strings.TrimSpace(value) {
+			return errors.New("the file format did not retain the requested " + key + " value; the original was kept")
+		}
 	}
 	current, err := lib.checkedMusicPath(track.path)
 	if err != nil || !os.SameFile(info, current) || current.Size() != info.Size() || current.ModTime() != info.ModTime() {
@@ -132,9 +229,25 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 	if lib.aliases == nil {
 		lib.aliases = make(map[string]string)
 	}
+	previous, hadAlias := lib.aliases[rawID]
 	lib.aliases[rawID] = id
-	if err = saveJSON(filepath.Join(lib.data, "track-identities.json"), lib.aliases); err == nil {
+	identityFile := filepath.Join(lib.data, "track-identities.json")
+	err = saveJSON(identityFile, lib.aliases)
+	aliasSaved := err == nil
+	if aliasSaved {
 		err = os.Rename(output.Name(), track.path)
+	}
+	if err != nil {
+		if hadAlias {
+			lib.aliases[rawID] = previous
+		} else {
+			delete(lib.aliases, rawID)
+		}
+		if aliasSaved {
+			if rollbackErr := saveJSON(identityFile, lib.aliases); rollbackErr != nil {
+				log.Print("Could not roll back a metadata track identity after file replacement failed")
+			}
+		}
 	}
 	lib.aliasMu.Unlock()
 	if err != nil {
