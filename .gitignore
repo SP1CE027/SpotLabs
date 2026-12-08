@@ -12,3 +12,16 @@ library.json
 *.exe
 *.dll
 .env*
+
+# Keep downloader runtime data and tools local.
+/downloader/*
+!/downloader/README.md
+!/downloader/*.cmd
+!/downloader/scripts/
+!/downloader/tests/
+/downloader/tests/*
+!/downloader/tests/*.py
+!/downloader/tests/fixtures/
+__pycache__/
+*.py[cod]
+/.venv/

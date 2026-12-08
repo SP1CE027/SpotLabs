@@ -26,11 +26,42 @@ function Confirm-SpotifySignature($File) {
     }
 }
 
-function Test-SpotifyDesktop($File, $Compatibility) {
-    Confirm-SpotifySignature $File
-    $version = $File.VersionInfo.ProductVersion
-    if ($version -notin $Compatibility.supportedSpotify) {
-        throw "Spotify $version requires a compatible SpotLabs update. Supported builds: $($Compatibility.supportedSpotify -join ', ')."
+function Get-SpotifyCompatibility($File, $Compatibility, [string]$PreviewSpotifyVersion) {
+    $approved = @($Compatibility.verifiedSpotLabs | Where-Object { $_ }) |
+        Sort-Object -Property { [version]$_ } -Descending | Select-Object -First 1
+    if (!$File) {
+        return [pscustomobject]@{
+            State = 'missing'; Supported = $false; PreviewEligible = $false; Installed = $null; Approved = $approved
+            Message = 'A Win32 Spotify Desktop installation was not detected.'
+        }
     }
-    return $version
+    $reported = [string]$File.VersionInfo.ProductVersion
+    [version]$installed = $null
+    $supported = $reported -in $Compatibility.supportedSpotify
+    $candidate = !$supported -and $Compatibility.releaseVerified -eq $false -and
+        $Compatibility.release -match '-dev$' -and $Compatibility.windowsCandidate -and
+        $reported -ceq $Compatibility.windowsCandidate
+    $preview = $candidate -and $PreviewSpotifyVersion -ceq $reported
+    $state = if ($supported) { 'supported' }
+        elseif ($preview) { 'preview-enabled' }
+        elseif ($candidate) { 'preview-available' }
+        elseif (!$approved -or ![version]::TryParse($reported, [ref]$installed)) { 'unknown' }
+        elseif ($installed -gt [version]$approved) { 'newer' }
+        else { 'older' }
+    $message = if ($supported) { "Spotify Desktop $reported is supported." }
+        elseif ($preview) { "Spotify Desktop $reported is enabled for this SpotLabs preview." }
+        elseif ($candidate) { "Spotify $reported is available for preview testing. The integration passed an isolated setup check. Playback inside Spotify still needs verification." }
+        else { "Spotify $reported is outside this build's compatibility list. Approved build: $approved." }
+    return [pscustomobject]@{
+        State = $state; Supported = ($supported -or $preview); PreviewEligible = [bool]$candidate
+        Installed = $reported; Approved = $approved
+        Message = $message
+    }
+}
+
+function Test-SpotifyDesktop($File, $Compatibility, [string]$PreviewSpotifyVersion) {
+    Confirm-SpotifySignature $File
+    $support = Get-SpotifyCompatibility $File $Compatibility $PreviewSpotifyVersion
+    if (!$support.Supported) { throw $support.Message }
+    return $support.Installed
 }

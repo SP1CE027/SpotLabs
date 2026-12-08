@@ -32,7 +32,7 @@
   }
 
   async function request(path, options = {}) {
-    const timeout = AbortSignal.timeout(/^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : 3500);
+    const timeout = AbortSignal.timeout(path.startsWith("metadata/") ? 55000 : /^(art|lyrics|playlist-cover)\//.test(path) ? 18000 : 3500);
     const response = await fetch(base + path, {
       ...options, headers: { ...headers, ...options.headers }, credentials: "omit",
       redirect: "error", cache: "no-store", signal: options.signal ? AbortSignal.any([timeout,options.signal]) : timeout
@@ -223,6 +223,24 @@
   window.LocalHiFi = Object.freeze({
     command, clock, collectionDuration, playbackIcon, readArtwork, quality, nextRepeat, pauseSpotify, spotifyPlaying,
     readLyrics: (id,signal) => request("lyrics/" + id,{signal}).then(response => response.json()),
+    readMusicRoots: () => request("library-roots").then(response => response.json()),
+    saveMusicRoots: roots => request("library-roots", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(roots)
+    }).then(response => response.json()),
+    editMetadata: (id,fields) => request("metadata/" + encodeURIComponent(id),{
+      method:"POST", headers:{"Content-Type":"application/json"},body:JSON.stringify(fields)
+    }),
+    exportPortable: () => request("portable").then(response=>response.json()),
+    importPortable: data => request("portable",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(data)}).then(response=>response.json()),
+    readSmartPlaylists: () => request("smart-playlists").then(response => response.json()),
+    saveSmartPlaylists: entries => request("smart-playlists",{method:"POST",headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(entries)}).then(response => response.json()),
+    readListening: period => request("listening?period=" + encodeURIComponent(period)).then(response => response.json()),
+    readDownloads: () => request("downloads").then(response => response.json()),
+    downloadAction: action => request("downloads", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(action)
+    }).then(response => response.json()),
     saveCover: (id, image) => request("playlist-cover/" + encodeURIComponent(id), {
       method:"POST", headers:{"Content-Type":"image/png"}, body:image
     }).then(() => undefined),

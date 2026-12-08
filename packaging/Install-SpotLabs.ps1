@@ -1,6 +1,9 @@
 param(
     [ValidateSet('Install','Remove','Launch','Check')][string]$Action = 'Install',
     [string]$MusicRoot,
+    [string]$DownloadRoot,
+    [switch]$NoStartup,
+    [string]$PreviewSpotifyVersion,
     [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
     [string]$Result
 )
@@ -15,6 +18,7 @@ $manage = Join-Path $source 'Manage.ps1'
 . (Join-Path $PSScriptRoot 'Host.ps1')
 . (Join-Path $PSScriptRoot 'Dependencies.ps1')
 . (Join-Path $PSScriptRoot 'Runtime.ps1')
+. (Join-Path $PSScriptRoot 'Downloader.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $source 'compatibility.json') -Raw | ConvertFrom-Json
 $spotify = Find-SpotifyDesktop
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -25,13 +29,16 @@ function Set-Result([string]$Message) {
 
 if ($Action -eq 'Check') {
     try {
-        if (![Environment]::Is64BitProcess) { throw 'SpotLabs v1 requires a 64-bit Windows PowerShell process.' }
-        $version = Test-SpotifyDesktop $spotify $compatibility
+        if (![Environment]::Is64BitProcess) { throw 'SpotLabs requires a 64-bit Windows PowerShell process.' }
+        Confirm-SpotifySignature $spotify
+        $support = Get-SpotifyCompatibility $spotify $compatibility $PreviewSpotifyVersion
         if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA))).AvailableFreeSpace -lt 1GB) {
             throw 'Allow at least 1 GB of free space for the runtime and recovery resources.'
         }
-        Set-Result "Windows x64: Ready.`r`nSpotify Desktop ${version}: Supported.`r`n$($spotify.FullName)`r`nRuntime downloads: HTTPS with pinned SHA-256 checksums."
-        exit 0
+        Set-Result $support.Message
+        if ($support.State -eq 'preview-available') { exit 2 }
+        if ($support.Supported) { exit 0 }
+        exit 1
     } catch { Set-Result $_.Exception.Message; exit 1 }
 }
 
@@ -85,8 +92,9 @@ try {
     $Cache = (New-Item -ItemType Directory -Path (Join-Path $runtime 'downloads') -Force).FullName
     $null = Start-Transcript -LiteralPath $logPath -Append
     $transcript = $true
-    $version = Test-SpotifyDesktop $spotify $compatibility
-    Write-Host "SpotLabs v1 on Windows $([Environment]::OSVersion.Version), Spotify $version, backend protocol $($compatibility.backendProtocol)."
+    $version = Test-SpotifyDesktop $spotify $compatibility $PreviewSpotifyVersion
+    $preview = (Get-SpotifyCompatibility $spotify $compatibility $PreviewSpotifyVersion).State -eq 'preview-enabled'
+    Write-Host "SpotLabs $($compatibility.release) on Windows $([Environment]::OSVersion.Version), Spotify $version, backend protocol $($compatibility.backendProtocol)."
     $bundle = Join-Path $Cache 'bundle'
     $spRuntime = Join-Path $Cache 'spicetify-runtime'
     $locked = Get-Content -LiteralPath (Join-Path $source 'dependencies.json') -Raw | ConvertFrom-Json
@@ -95,6 +103,14 @@ try {
     Copy-Item -LiteralPath (Join-Path $source 'bin/LocalHiFi.exe') -Destination $bundle -Force
     Test-SpotLabsRuntime $bundle
     Write-Host 'Verified Windows x64 executable and DLL headers.'
+    if ($preview) {
+        . (Join-Path $PSScriptRoot 'Preview.ps1')
+        $evidence = Test-SpotLabsPreview -Spicetify (Join-Path $spRuntime 'spicetify.exe') -SpotifyDirectory $spotify.DirectoryName -Client (Join-Path $source 'client') -BackupRoot (Join-Path $runtime "backup/spotify-$version-original")
+        if ($evidence.spotifyVersion -cne $version -or $evidence.spicetify -cne $compatibility.spicetify) {
+            throw 'The installed versions changed during the isolated preview check.'
+        }
+        Write-Host 'The isolated Spotify custom app check passed.'
+    }
     if ($Appearance -eq 'StarryNight') {
         $theme = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'appearance.json') -Raw | ConvertFrom-Json
         $preset = (New-Item -ItemType Directory -Force (Join-Path $Cache 'starrynight')).FullName
@@ -114,6 +130,8 @@ try {
         native = (Join-Path $runtime 'bin')
         cli = (Join-Path $runtime 'spicetify')
         settings = (Join-Path $runtime 'config.json')
+        downloaderCode = (Join-Path $runtime 'downloader-app')
+        libraryRoots = (Join-Path $runtime 'library-roots.json')
     }
     $oldBackendRunning = @(Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backend).Count -gt 0
     $spotifyProcesses = @(Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName)
@@ -121,9 +139,11 @@ try {
     foreach ($task in Get-OwnedSpotLabsTasks $backend) {
         $previousTasks[$task.TaskName] = Export-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath
     }
-    foreach ($name in $spotLabsRunNames) {
-        $entry = Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -ErrorAction SilentlyContinue
-        if ($entry) { $previousRun[$name] = $entry.$name }
+    if (!$NoStartup) {
+        foreach ($name in $spotLabsRunNames) {
+            $entry = Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -ErrorAction SilentlyContinue
+            if ($entry) { $previousRun[$name] = $entry.$name }
+        }
     }
     foreach ($entry in $paths.GetEnumerator()) {
         $target = Join-Path $backup $entry.Key
@@ -144,12 +164,42 @@ try {
             }
         }
     }
+    $downloaderData = Join-Path $runtime 'download-manager'
+    $downloaderSaves = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'SpotLabs Downloads'
+    if (Test-Path -LiteralPath $paths.settings) {
+        $old = Get-Content -LiteralPath $paths.settings -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($old.Downloader.Saves -and [IO.Path]::IsPathRooted($old.Downloader.Saves)) { $downloaderSaves = $old.Downloader.Saves }
+    }
+    if ($DownloadRoot) { $downloaderSaves = $DownloadRoot }
+    if (![IO.Path]::IsPathRooted($downloaderSaves)) { throw 'Choose an absolute downloads folder.' }
+    $downloaderSaves = [IO.Path]::GetFullPath($downloaderSaves)
+    $runtimePrefix = $runtime.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    if ($downloaderSaves -eq $runtime -or $downloaderSaves.StartsWith($runtimePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Choose a downloads folder outside the SpotLabs runtime.'
+    }
+    Initialize-SpotLabsDownloader $Cache $downloaderData $bundle
+    $null = New-Item -ItemType Directory -Path $downloaderSaves -Force
+    if ((Get-Item -LiteralPath $downloaderSaves).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Choose an ordinary folder for downloads.'
+    }
+    $downloader = @{
+        Python = (Join-Path $downloaderData 'bin/python/python.exe')
+        Worker = (Join-Path $paths.downloaderCode 'scripts/worker.py')
+        Data = $downloaderData
+        Saves = $downloaderSaves
+    }
+    $current = Get-Item -LiteralPath $spotify.FullName
+    if ((Test-SpotifyDesktop $current $compatibility $PreviewSpotifyVersion) -cne $version) {
+        throw 'Spotify changed during preparation. Run the installer again.'
+    }
     $started = $true
+    $null = New-Item -ItemType Directory -Path $paths.downloaderCode -Force
+    Copy-Item -LiteralPath (Join-Path $source 'downloader/scripts') -Destination $paths.downloaderCode -Recurse -Force
     if ($spotifyProcesses) { $spotifyProcesses | Stop-Process -ErrorAction Stop; $spotifyProcesses | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue }
     Write-Host 'Installing SpotLabs and validating the backend and client integration.'
-    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged
+    & $manage Install -BuildCache $Cache -MusicRoot $MusicRoot -Appearance $Appearance -Packaged -Downloader $downloader -PreviewSpotifyVersion $PreviewSpotifyVersion -NoStartup:$NoStartup
     if ($previous) { [IO.File]::WriteAllText($appearanceState, ($previous | ConvertTo-Json), $utf8) }
-    Set-Result "SpotLabs v1 verified on Spotify $version."
+    Set-Result "SpotLabs $($compatibility.release) installed on Spotify $version. Backend and route checks passed."
 } catch {
     $reason = $_.Exception.Message
     if ($started) {
@@ -169,11 +219,13 @@ try {
                     Register-ScheduledTask -TaskName $name -TaskPath '\' -Xml $previousTasks[$name] | Out-Null
                 }
             }
-            foreach ($name in $spotLabsRunNames) {
-                if ($previousRun.ContainsKey($name)) {
-                    New-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -Value $previousRun[$name] -PropertyType String -Force | Out-Null
-                } else {
-                    Remove-OwnedSpotLabsRunEntries $backend @($name)
+            if (!$NoStartup) {
+                foreach ($name in $spotLabsRunNames) {
+                    if ($previousRun.ContainsKey($name)) {
+                        New-ItemProperty -LiteralPath $spotLabsRunKey -Name $name -Value $previousRun[$name] -PropertyType String -Force | Out-Null
+                    } else {
+                        Remove-OwnedSpotLabsRunEntries $backend @($name)
+                    }
                 }
             }
             if ($oldBackendRunning) { Start-Process -FilePath $backend -WorkingDirectory (Split-Path $backend -Parent) -WindowStyle Hidden }

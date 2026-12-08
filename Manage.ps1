@@ -4,7 +4,10 @@ param(
     [string]$MusicRoot,
     [string]$BuildCache = (Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi/build-cache'),
     [string]$Phase1Snapshot,
+    [string]$PreviewSpotifyVersion,
+    [hashtable]$Downloader,
     [ValidateSet('Preserve','StarryNight','Original')][string]$Appearance = 'Preserve',
+    [switch]$NoStartup,
     [switch]$Packaged
 )
 $ErrorActionPreference = 'Stop'
@@ -24,12 +27,25 @@ $spicetifyBase = Join-Path $env:APPDATA 'spicetify'
 $customApp = Join-Path $spicetifyBase 'CustomApps/local-hifi'
 $spicetify = Join-Path $base 'spicetify/spicetify.exe'
 $supportedSpotifyVersions = $compatibility.supportedSpotify
+$packagedStartMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'SpotLabs.lnk'
 $startMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Spotify Local HiFi.lnk'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 function Invoke-Spicetify([string[]]$Arguments) {
-    & $spicetify @Arguments
-    if ($LASTEXITCODE) { throw "Spicetify command failed with exit code $LASTEXITCODE." }
+    if ($Arguments -notcontains 'apply') {
+        & $spicetify @Arguments
+        if ($LASTEXITCODE) { throw "Spicetify command failed with exit code $LASTEXITCODE." }
+        return
+    }
+    $apply = & {
+        $ErrorActionPreference = 'Continue'
+        $output = & $spicetify @Arguments 2>&1 | ForEach-Object { [string]$_ }
+        @{Output=$output; ExitCode=$LASTEXITCODE}
+    }
+    if ($apply.ExitCode -ne 0 -or ($apply.Output -join [Environment]::NewLine) -match 'Spotify version mismatch|Cannot find symbol for Custom app') {
+        throw 'Spicetify could not register custom apps with this Spotify build. Setup cannot safely apply SpotLabs.'
+    }
+    $apply.Output | Write-Host
 }
 
 function Set-LaunchShortcut([switch]$Remove) {
@@ -89,7 +105,15 @@ function Register-Startup {
 }
 
 function Confirm-Host {
-    return Test-SpotifyDesktop $hostFile $compatibility
+    return Test-SpotifyDesktop $hostFile $compatibility (Get-SpotLabsPreviewVersion)
+}
+
+function Get-SpotLabsPreviewVersion {
+    if ($Action -eq 'Install') { return $PreviewSpotifyVersion }
+    if (Test-Path -LiteralPath $config) {
+        try { return (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).PreviewSpotifyVersion }
+        catch { return '' }
+    }
 }
 
 function Restore-BackupResources([string]$Version, [switch]$AuxiliaryOnly) {
@@ -165,7 +189,10 @@ function Set-Client([string]$ClientRoot = (Join-Path $PSScriptRoot 'client')) {
 
 switch ($Action) {
     'Install' {
-        $null = Confirm-Host
+        $version = Confirm-Host
+        if ($PreviewSpotifyVersion -and !$Packaged) {
+            throw 'Use packaging/Install-SpotLabs.ps1 to install the preview with rollback protection.'
+        }
         $previousSettings = $null
         if (Test-Path -LiteralPath $config) {
             try { $previousSettings = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json }
@@ -196,10 +223,15 @@ switch ($Action) {
             $token = [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
         }
         $settings = [ordered]@{ Root = $MusicRoot; Port = 0; Token = $token }
+        if ((Get-SpotifyCompatibility $hostFile $compatibility $PreviewSpotifyVersion).State -eq 'preview-enabled') {
+            $settings.PreviewSpotifyVersion = $version
+        }
+        if ($Downloader) { $settings.Downloader = $Downloader }
+        elseif ($previousSettings.Downloader) { $settings.Downloader = $previousSettings.Downloader }
         [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Compress), $utf8)
         Start-Local
         Set-Client
-        Register-Startup
+        if (!$NoStartup) { Register-Startup }
         if (!$Packaged) { Set-LaunchShortcut }
         Write-Host 'Authenticated backend verified.'
     }
@@ -209,7 +241,8 @@ switch ($Action) {
             Spotify = $(if(Test-Path -LiteralPath $spotifyExe){ (Get-Item -LiteralPath $spotifyExe).VersionInfo.ProductVersion })
             Spicetify = $(if(Test-Path -LiteralPath $spicetify){ & $spicetify -v })
             Client = Test-Path -LiteralPath (Join-Path $spotifyApps 'xpui/spicetify-routes-local-hifi.js')
-            StartMenuShortcut = Test-Path -LiteralPath $startMenuLink
+            StartMenuShortcut = (Test-Path -LiteralPath $packagedStartMenuLink) -or (Test-Path -LiteralPath $startMenuLink)
+            Compatibility = (Get-SpotifyCompatibility $hostFile $compatibility (Get-SpotLabsPreviewVersion)).Message
             BackendPid = $running.Id
             Startup = [bool](Get-ItemProperty -LiteralPath $spotLabsRunKey -Name $spotLabsRunNames[0] -ErrorAction SilentlyContinue)
             Music = $(if(Test-Path -LiteralPath $config){ (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json).Root })
@@ -222,8 +255,9 @@ switch ($Action) {
     'Stop' { Stop-Local }
     'Launch' {
         Confirm-SpotifySignature $hostFile
-        if ($hostFile.VersionInfo.ProductVersion -notin $supportedSpotifyVersions) {
-            Write-Warning 'This Spotify update requires a compatible SpotLabs release.'
+        $support = Get-SpotifyCompatibility $hostFile $compatibility (Get-SpotLabsPreviewVersion)
+        if (!$support.Supported) {
+            Write-Warning $support.Message
             Start-Process -FilePath $spotifyExe
             break
         }
@@ -235,7 +269,7 @@ switch ($Action) {
             Start-Process -FilePath $spotifyExe
         }
     }
-    'Repair' { Start-Local; Set-Client; if (!$Packaged) { Set-LaunchShortcut } }
+    'Repair' { $null = Confirm-Host; Start-Local; Set-Client; if (!$Packaged) { Set-LaunchShortcut } }
     'RestorePhase1' {
         $null = Confirm-Host
         if (!$Phase1Snapshot) {
@@ -270,7 +304,9 @@ switch ($Action) {
                 else {
                     Invoke-Spicetify @('-n','restore')
                     $version = (Get-Item -LiteralPath $spotifyExe).VersionInfo.ProductVersion
-                    if ($version -in $supportedSpotifyVersions) { Restore-BackupResources -Version $version }
+                    if ($version -in $supportedSpotifyVersions -or $version -ceq (Get-SpotLabsPreviewVersion)) {
+                        Restore-BackupResources -Version $version
+                    }
                 }
             }
             Invoke-Spicetify @('restart')

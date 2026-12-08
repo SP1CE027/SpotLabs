@@ -1,0 +1,99 @@
+param(
+    [Parameter(Mandatory)][string]$Zip,
+    [Parameter(Mandatory)][string]$SpotifyDirectory,
+    [Parameter(Mandatory)][string]$NativeArchiveCache,
+    [Parameter(Mandatory)][string]$DownloaderArchiveCache,
+    [switch]$ExpectRollback
+)
+$ErrorActionPreference = 'Stop'
+$Zip = (Resolve-Path -LiteralPath $Zip).Path
+$SpotifyDirectory = (Resolve-Path -LiteralPath $SpotifyDirectory).Path
+$NativeArchiveCache = (Resolve-Path -LiteralPath $NativeArchiveCache).Path
+$DownloaderArchiveCache = (Resolve-Path -LiteralPath $DownloaderArchiveCache).Path
+$project = Split-Path -Parent $PSScriptRoot
+. (Join-Path $project 'packaging/Runtime.ps1')
+$stamp = [guid]::NewGuid().ToString('N')
+$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
+$scratch = (New-Item -ItemType Directory -Path (Join-Path $temp "SpotLabs-preview-install-$stamp")).FullName
+$original = @{ APPDATA=$env:APPDATA; LOCALAPPDATA=$env:LOCALAPPDATA; SPICETIFY_CONFIG=$env:SPICETIFY_CONFIG }
+try {
+    $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $scratch 'Roaming')).FullName
+    $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $scratch 'Local')).FullName
+    $env:SPICETIFY_CONFIG = (New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'spicetify')).FullName
+    $hostCopy = (New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'Spotify')).FullName
+    $apps = (New-Item -ItemType Directory -Path (Join-Path $hostCopy 'Apps')).FullName
+    $payload = Join-Path $scratch 'payload'
+    Expand-Archive -LiteralPath $Zip -DestinationPath $payload
+    $configuration = Get-Content -Raw -LiteralPath (Join-Path $payload 'compatibility.json') | ConvertFrom-Json
+    $version = (Get-Item -LiteralPath (Join-Path $SpotifyDirectory 'Spotify.exe')).VersionInfo.ProductVersion
+    if ($version -cne $configuration.windowsCandidate) { throw 'The Spotify fixture does not match the packaged candidate.' }
+    foreach ($name in 'Spotify.exe','Spotify.dll','v8_context_snapshot.bin') {
+        Copy-Item -LiteralPath (Join-Path $SpotifyDirectory $name) -Destination $hostCopy
+    }
+    foreach ($name in 'xpui.spa','login.spa','native-licenses.html') {
+        Copy-Item -LiteralPath (Join-Path $SpotifyDirectory ('Apps/' + $name)) -Destination $apps
+    }
+    $versionLine = Select-String -LiteralPath (Join-Path $SpotifyDirectory 'prefs') -Pattern '^app\.last-launched-version\s*=\s*"[0-9a-zA-Z.]+"$' |
+        Select-Object -First 1
+    if (!$versionLine) { throw 'The unmodified Spotify fixture has no version pref.' }
+    $versionLine.Line | Set-Content -LiteralPath (Join-Path $hostCopy 'prefs') -Encoding ascii
+    $savedHash = (Get-FileHash -LiteralPath (Join-Path $apps 'xpui.spa')).Hash
+    $runtime = Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi'
+    $cache = (New-Item -ItemType Directory -Force -Path (Join-Path $runtime 'downloads/downloader')).FullName
+    foreach ($archive in 'python-3.14.10-embed-amd64.zip','mutagen-1.47.0-py3-none-any.whl','yt-dlp.exe','deno-x86_64-pc-windows-msvc.zip') {
+        Copy-Item -LiteralPath (Join-Path $DownloaderArchiveCache $archive) -Destination $cache
+    }
+    $components = Get-Content -LiteralPath (Join-Path $payload 'dependencies.json') -Raw | ConvertFrom-Json
+    foreach ($component in 'spicetify','mpv','ffmpeg') {
+        $archive = Split-Path -Leaf ([Uri]$components.$component.url).AbsolutePath
+        Copy-Item -LiteralPath (Join-Path $NativeArchiveCache $archive) -Destination (Split-Path -Parent $cache)
+    }
+    $localApp = Join-Path $env:SPICETIFY_CONFIG 'CustomApps/local-hifi'
+    if ($ExpectRollback) {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $localApp)
+        'conflict fixture' | Set-Content -LiteralPath $localApp -Encoding ascii
+    }
+    $music = Join-Path $scratch 'Fixture Music'
+    $downloads = Join-Path $scratch 'Fixture Downloads'
+    $result = Join-Path $scratch 'result.txt'
+    $installer = Join-Path $payload 'packaging/Install-SpotLabs.ps1'
+    $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    & $powershell -NoProfile -NonInteractive -File $installer -Action Check -Result $result
+    if ($LASTEXITCODE -ne 2) { throw "Expected an opt-in prompt: $(Get-Content -LiteralPath $result)." }
+    & $powershell -NoProfile -NonInteractive -File $installer -Action Install -NoStartup -Appearance Preserve -MusicRoot $music -DownloadRoot $downloads -PreviewSpotifyVersion $version -Result $result
+    $code = $LASTEXITCODE
+    $configFile = Join-Path $runtime 'config.json'
+    if ($ExpectRollback) {
+        if ($code -ne 1 -or (Test-Path -LiteralPath $configFile) -or
+            (Get-Content -LiteralPath $localApp) -cne 'conflict fixture' -or
+            (Get-FileHash -LiteralPath (Join-Path $apps 'xpui.spa')).Hash -ne $savedHash) {
+            throw 'The custom-app conflict did not restore the fixture state.'
+        }
+        Write-Host 'Preview rollback restored the clean Spotify archive and pre-existing conflicting file.'
+        return
+    }
+    if ($code) { throw "Preview install failed: $(Get-Content -LiteralPath $result)." }
+    $settings = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+    $route = Join-Path $apps 'xpui/spicetify-routes-local-hifi.js'
+    if ($settings.PreviewSpotifyVersion -cne $version -or $settings.Root -ne $music -or $settings.Downloader.Saves -ne $downloads -or
+        !(Test-Path -LiteralPath $route -PathType Leaf) -or !(Test-Path -LiteralPath $settings.Downloader.Python -PathType Leaf)) {
+        throw 'The preview settings, packaged downloader or Spotify route were missing.'
+    }
+    $backendPath = Join-Path $runtime 'bin/LocalHiFi.exe'
+    $backend = Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backendPath | Select-Object -First 1
+    if (!$backend) { throw 'The preview backend process did not survive installation.' }
+    $null = Read-SpotLabsHealth $configFile $backend.Id $configuration.backendVersion $configuration.backendProtocol
+    Write-Host "Packaged preview installed against Spotify $version. Backend, route, downloader and persisted opt-in were checked."
+} finally {
+    $fixtureBackend = Join-Path $scratch 'Local/SpotifyLocalHiFi/bin/LocalHiFi.exe'
+    Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $fixtureBackend | ForEach-Object {
+        $_.Kill()
+        $null = $_.WaitForExit(5000)
+    }
+    foreach ($name in $original.Keys) { [Environment]::SetEnvironmentVariable($name,$original[$name],'Process') }
+    $resolved = (Get-Item -LiteralPath $scratch -ErrorAction SilentlyContinue).FullName
+    if ($resolved -eq $scratch -and (Split-Path -Parent $resolved) -eq $temp -and
+        (Split-Path -Leaf $resolved) -eq "SpotLabs-preview-install-$stamp") {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

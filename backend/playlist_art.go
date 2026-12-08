@@ -64,14 +64,14 @@ func (lib *Library) renderPlaylistArtwork(ctx context.Context, path, key string)
 	if path == "" {
 		return "", os.ErrNotExist
 	}
-	if _, err := checkedPath(lib.root, path); err != nil {
+	if _, err := lib.checkedMusicPath(path); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	tmp := target + ".tmp"
 	defer os.Remove(tmp)
-	err := privateCommand(ctx, filepath.Join(lib.tools, "ffmpeg.exe"), "-nostdin", "-v", "error", "-y",
+	err := privateCommand(ctx, mediaTool(lib.tools, "ffmpeg"), "-nostdin", "-v", "error", "-y",
 		"-max_alloc", "67108864", "-protocol_whitelist", "file", "-format_whitelist", "image2,jpeg_pipe,png_pipe,webp_pipe",
 		"-i", path, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease",
 		"-c:v", "mjpeg", "-f", "image2", "-update", "1", tmp).Run()
@@ -99,8 +99,8 @@ func (lib *Library) savePlaylistCover(id string, input io.Reader) error {
 	}
 	lib.artMu.Lock()
 	defer lib.artMu.Unlock()
-	dir := filepath.Join(lib.root, playlist.Name)
-	if info, err := checkedPath(lib.root, dir); err != nil || !info.IsDir() {
+	dir := playlist.directory
+	if info, err := lib.checkedMusicPath(dir); err != nil || !info.IsDir() {
 		return errors.New("The playlist folder is unavailable.")
 	}
 	target := filepath.Join(dir, managedCover)

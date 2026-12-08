@@ -19,6 +19,7 @@ jobs:
         run: |
           $package = Get-Content compatibility.json -Raw | ConvertFrom-Json
           if ($package.release -cne $env:GITHUB_REF_NAME) { throw 'Tag and package versions differ.' }
+          if ($package.releaseVerified -ne $true) { throw 'This revision has no approved release verification.' }
       - shell: pwsh
         run: ./packaging/Test-Source.ps1
       - shell: pwsh

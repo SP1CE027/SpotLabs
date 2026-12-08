@@ -282,3 +282,26 @@
 .lh-right-mount { overflow:auto; min-height:0; max-height:100%; width:100%; color:var(--text-base,#fff); }
 .lh-right-heading { display:flex; align-items:center; justify-content:space-between; padding:14px; }
 .lh-right-heading button { color:inherit; background:none; border:0; cursor:pointer; }
+
+.lh-management { max-width: 860px; }
+.lh-management textarea,
+.lh-management input:not([type="checkbox"]),
+.lh-management select {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  max-width: 42rem;
+  margin-block: .4rem .9rem;
+  padding: .6rem .8rem;
+  border: 1px solid var(--spice-button-disabled, #727272);
+  border-radius: .4rem;
+  color: inherit;
+  background: var(--spice-card, #20232c);
+  font: inherit;
+}
+.lh-management details { margin-block: 1rem; }
+.lh-management summary { cursor: pointer; margin-bottom: .75rem; }
+.lh-management .lh-tabs { display: flex; flex-wrap: wrap; gap: .5rem; }
+.lh-management .lh-chip { margin-block: .25rem; }
+.lh-management-form { margin-block: 1rem; }
+.lh-download-progress progress { accent-color: var(--spice-button, #fff1d7); max-width: 100%; }
