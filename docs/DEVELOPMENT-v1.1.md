@@ -4,9 +4,21 @@ The Windows v1.1 development installer and ZIP are unsigned. The Linux x64 devel
 
 ## Compatibility
 
-Windows Spotify 1.3.12.2781 was present and its Spotify AB signature validated. An initial isolated copy omitted Spotify.dll and the V8 snapshot and gave a false version mismatch. With the full required host files, Spicetify 2.46.7 extracted the snapshot and generated the SpotLabs route without a version-mismatch error. Run tests/Test-SpotifyHost.ps1 to repeat the static check. Setup treats a reported custom-app mismatch as a failure even if the command exits successfully. The inherited v1 compatibility list still governs live patching while this candidate awaits Local and Online mode testing. A trusted exact Spotify replacement package is required before offering a managed downgrade or upgrade.
+Windows Spotify 1.3.12.2781 was present and its Spotify AB signature validated. An initial isolated copy omitted Spotify.dll and the V8 snapshot and gave a false version mismatch. With the full required host files, Spicetify 2.46.7 extracted the snapshot and generated the SpotLabs route without a version-mismatch error. Run tests/Test-SpotifyHost.ps1 to repeat the static check. Setup treats a reported custom-app mismatch as a failure even if the command exits successfully. The Windows development installer offers a preview for this exact signed build. On **System check**, select **Enable the SpotLabs preview for this Spotify version** to proceed. Setup runs the isolated custom app check again before applying changes. Consent is saved for this build only. The inherited v1 compatibility list governs the stable path while the candidate awaits Local and Online mode testing. A trusted exact Spotify replacement package is required before offering a managed downgrade or upgrade.
 
 The Linux backend uses libmpv through its system shared library, uses the audio driver reported by libmpv, and provides basic MPRIS transport. The x64 binary cross-compiled on Windows. Installation on a Linux desktop, system audio, MPRIS, and the Spotify integration require native testing. The bundle makes no distribution or desktop environment approval claims.
+
+## Install the Windows preview
+
+Use the rebuilt development installer. On **System check**, select the preview option for Spotify 1.3.12.2781. Choose **Repair or reconfigure** on an existing SpotLabs installation, then choose your music and download folders. Open SpotLabs from Start after setup. The Local Music view includes **Downloads**, **Control Centre**, **Smart playlists**, and **Listening statistics**.
+
+For an extracted Windows ZIP, the equivalent PowerShell entry point is:
+
+    ./packaging/Install-SpotLabs.ps1 -Action Install -PreviewSpotifyVersion 1.3.12.2781 -MusicRoot <music> -DownloadRoot <downloads>
+
+The EXE also supports an explicit /PreviewSpotifyVersion=1.3.12.2781 option for command-line setup. The packaged installer script passed an isolated installation and restored the prior profile after an induced file collision.
+
+The Windows preview uses stock Spotify on unrecognized versions. The setup manager checks the signature and exact version again before changing the live integration.
 
 ## Working development features
 

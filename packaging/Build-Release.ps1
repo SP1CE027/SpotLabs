@@ -33,7 +33,7 @@ foreach ($folder in 'client','docs','licenses') {
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Preview.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'
@@ -47,7 +47,12 @@ Copy-Item -LiteralPath (Join-Path $Cache 'bundle/LocalHiFi.exe') -Destination (J
 $payloadZip = Join-Path $work 'SpotLabs-payload.zip'
 Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $payloadZip
 Copy-Item -LiteralPath $payloadZip -Destination (Join-Path $Output ('SpotLabs-' + $release + '.zip')) -Force
-$compilerLog = & $Compiler "/DPayload=$payload" "/DPayloadZip=$payloadZip" "/DArtwork=$(Join-Path $project 'assets')" "/DOutputPath=$Output" "/DProductVersion=$release" (Join-Path $PSScriptRoot 'SpotLabs.iss')
+$previewArgs = @()
+if ($compatibility.windowsCandidate -and $compatibility.releaseVerified -eq $false -and $release.EndsWith('-dev')) {
+    if ($compatibility.windowsCandidate -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid preview Spotify version.' }
+    $previewArgs = @("/DPreviewSpotifyVersion=$($compatibility.windowsCandidate)")
+}
+$compilerLog = & $Compiler @previewArgs "/DPayload=$payload" "/DPayloadZip=$payloadZip" "/DArtwork=$(Join-Path $project 'assets')" "/DOutputPath=$Output" "/DProductVersion=$release" (Join-Path $PSScriptRoot 'SpotLabs.iss')
 $compilerLog | Write-Host
 if ($LASTEXITCODE -ne 0) { throw 'SpotLabs setup compilation failed.' }
 if (($compilerLog -join "`n") -notmatch 'Inno Setup 6\.7\.3\b') { throw 'Expected Inno Setup 6.7.3 compiler engine.' }

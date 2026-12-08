@@ -1,6 +1,9 @@
 ﻿#ifndef Payload
   #error Supply the prepared payload directory.
 #endif
+#ifndef PreviewSpotifyVersion
+  #define PreviewSpotifyVersion ""
+#endif
 
 [Setup]
 AppId={{58698A23-59F0-4A1C-B2CB-F127FA47B5BE}
@@ -47,7 +50,11 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 [Code]
 var
   CheckPage: TOutputMsgWizardPage;
+  PreviewConsent: TNewCheckBox;
+  PreviewAvailable: Boolean;
+  CheckPassed: Boolean;
   MusicPage: TInputDirWizardPage;
+  DownloadPage: TInputDirWizardPage;
   AppearancePage: TInputOptionWizardPage;
   ExistingPage: TInputOptionWizardPage;
   Staged: Boolean;
@@ -90,8 +97,14 @@ begin
   Result := Staged;
 end;
 
+function PreviewRequested: Boolean;
+begin
+  Result := ('{#PreviewSpotifyVersion}' <> '') and
+    (ExpandConstant('{param:PreviewSpotifyVersion|}') = '{#PreviewSpotifyVersion}');
+end;
+
 function InvokeManager(Mode: String; var Status: String): Boolean;
-var Code: Integer; Script, StatusFile, Args, MusicRoot: String; Raw: AnsiString;
+var Code: Integer; Script, StatusFile, Args, MusicRoot, DownloadRoot: String; Raw: AnsiString;
 begin
   Result := False;
   Status := 'The bundled installation files could not be opened.';
@@ -105,13 +118,21 @@ begin
     MusicRoot := MusicPage.Values[0];
     if (Length(MusicRoot) > 0) and (MusicRoot[Length(MusicRoot)] = '\') then
       MusicRoot := MusicRoot + '.';
-    Args := Args + ' -MusicRoot ' + AddQuotes(MusicRoot) + ' -Appearance ' + SelectedAppearance;
+    DownloadRoot := DownloadPage.Values[0];
+    if (Length(DownloadRoot) > 0) and (DownloadRoot[Length(DownloadRoot)] = '\') then
+      DownloadRoot := DownloadRoot + '.';
+    Args := Args + ' -MusicRoot ' + AddQuotes(MusicRoot) +
+      ' -DownloadRoot ' + AddQuotes(DownloadRoot) + ' -Appearance ' + SelectedAppearance;
+    if PreviewRequested or (PreviewAvailable and PreviewConsent.Checked) then
+      Args := Args + ' -PreviewSpotifyVersion ' + AddQuotes('{#PreviewSpotifyVersion}');
   end;
   Log('SpotLabs stage: ' + Mode);
   Status := 'PowerShell could not finish the requested stage.';
   if Exec(PowerShell, Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then begin
     Log('SpotLabs ' + Mode + ' exit code: ' + IntToStr(Code));
     Result := Code = 0;
+    if Mode = 'Check' then
+      PreviewAvailable := (Code = 2) and ('{#PreviewSpotifyVersion}' <> '');
     if LoadStringFromFile(StatusFile, Raw) then begin
       Status := UTF8Decode(Raw);
       Log(Status);
@@ -119,8 +140,14 @@ begin
   end;
 end;
 
+procedure UpdateCheckNavigation(Sender: TObject);
+begin
+  if WizardForm.CurPageID = CheckPage.ID then
+    WizardForm.NextButton.Enabled := CheckPassed or (PreviewAvailable and PreviewConsent.Checked);
+end;
+
 procedure InitializeWizard;
-var SavedRoot, MusicKnownFolder, RequestedAppearance: String;
+var SavedRoot, SavedDownloads, MusicKnownFolder, RequestedAppearance: String;
 begin
   ExistingPage := CreateInputOptionPage(wpWelcome, 'SpotLabs is already installed', 'Choose a maintenance option.',
     'The setup file can repair or reconfigure your installation.', True, False);
@@ -130,6 +157,19 @@ begin
   ExistingPage.SelectedValueIndex := 0;
   CheckPage := CreateOutputMsgPage(ExistingPage.ID, 'System check', 'Checking Windows and Spotify Desktop.',
     'Setup will validate the installed Spotify build before proceeding.');
+  CheckPage.MsgLabel.AutoSize := False;
+  CheckPage.MsgLabel.Width := CheckPage.SurfaceWidth;
+  CheckPage.MsgLabel.Height := ScaleY(82);
+  CheckPage.MsgLabel.WordWrap := True;
+  PreviewConsent := TNewCheckBox.Create(WizardForm);
+  PreviewConsent.Parent := CheckPage.Surface;
+  PreviewConsent.Left := 0;
+  PreviewConsent.Top := ScaleY(96);
+  PreviewConsent.Width := CheckPage.SurfaceWidth;
+  PreviewConsent.Height := ScaleY(24);
+  PreviewConsent.Caption := 'Enable the SpotLabs preview for this Spotify version';
+  PreviewConsent.OnClick := @UpdateCheckNavigation;
+  PreviewConsent.Visible := False;
   MusicPage := CreateInputDirPage(CheckPage.ID, 'Music library', 'Choose your local music folder.',
     'Each immediate subfolder becomes a playlist.', False, '');
   MusicPage.Add('Local music folder');
@@ -137,7 +177,12 @@ begin
     'My Music', MusicKnownFolder) then MusicKnownFolder := ExpandConstant('{%USERPROFILE}\Music');
   SavedRoot := GetPreviousData('MusicRoot', AddBackslash(MusicKnownFolder) + 'Spotify');
   MusicPage.Values[0] := ExpandConstant('{param:MusicRoot|' + SavedRoot + '}');
-  AppearancePage := CreateInputOptionPage(MusicPage.ID, 'Appearance', 'Choose a Spotify appearance.',
+  DownloadPage := CreateInputDirPage(MusicPage.ID, 'Downloads', 'Choose where SpotLabs saves downloaded music.',
+    'Completed audio in this folder is available to the SpotLabs library.', False, '');
+  DownloadPage.Add('Downloads folder');
+  SavedDownloads := GetPreviousData('DownloadRoot', AddBackslash(MusicKnownFolder) + 'SpotLabs Downloads');
+  DownloadPage.Values[0] := ExpandConstant('{param:DownloadRoot|' + SavedDownloads + '}');
+  AppearancePage := CreateInputOptionPage(DownloadPage.ID, 'Appearance', 'Choose a Spotify appearance.',
     'The choice applies to your current Windows account.', True, False);
   AppearancePage.Add('Preserve existing customisations');
   AppearancePage.Add('StarryNight with the Base palette');
@@ -150,10 +195,11 @@ begin
   if CompareText(RequestedAppearance, 'Preserve') = 0 then AppearancePage.SelectedValueIndex := 0;
   if CompareText(RequestedAppearance, 'StarryNight') = 0 then AppearancePage.SelectedValueIndex := 1;
   if CompareText(RequestedAppearance, 'Original') = 0 then AppearancePage.SelectedValueIndex := 2;
+  WizardForm.Caption := 'SpotLabs {#ProductVersion} Setup';
   WizardForm.WelcomeLabel2.Caption :=
     'Beyond streaming.' + #13#10#13#10 +
-    'SpotLabs adds a native local music library and audio controls to Spotify Desktop.' + #13#10#13#10 +
-    'SpotLabs is an unofficial integration and requires a compatible Spotify installation.';
+    'SpotLabs adds local playback, downloads and library tools to Spotify Desktop.' + #13#10#13#10 +
+    'This installer is an unofficial integration for compatible Spotify installations.';
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -166,11 +212,13 @@ var Status: String;
 begin
   if PageID = CheckPage.ID then begin
     WizardForm.NextButton.Enabled := False;
-    if InvokeManager('Check', Status) then begin
-      CheckPage.MsgLabel.Caption := Status;
-      WizardForm.NextButton.Enabled := True;
-    end else
-      CheckPage.MsgLabel.Caption := Status;
+    PreviewAvailable := False;
+    CheckPassed := InvokeManager('Check', Status);
+    CheckPage.MsgLabel.Caption := Status;
+    PreviewConsent.Visible := PreviewAvailable;
+    if PreviewAvailable and PreviewRequested then PreviewConsent.Checked := True;
+    if not PreviewAvailable then PreviewConsent.Checked := False;
+    UpdateCheckNavigation(PreviewConsent);
   end;
 end;
 
@@ -178,6 +226,8 @@ function NextButtonClick(PageID: Integer): Boolean;
 var Code: Integer; Removal: String;
 begin
   Result := True;
+  if PageID = CheckPage.ID then
+    Result := CheckPassed or (PreviewAvailable and PreviewConsent.Checked);
   if (PageID = ExistingPage.ID) and (ExistingPage.SelectedValueIndex > 0) then begin
     Result := False;
     if ExistingPage.SelectedValueIndex = 1 then
@@ -194,6 +244,7 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
   Result := 'Music folder' + NewLine + Space + MusicPage.Values[0] + NewLine + NewLine +
+      'Downloads folder' + NewLine + Space + DownloadPage.Values[0] + NewLine + NewLine +
       'Appearance' + NewLine + Space + SelectedAppearance + NewLine + NewLine +
       'SpotLabs will back up Spotify resources, prepare pinned runtimes, and install for your Windows account.';
 end;
@@ -209,4 +260,5 @@ end;
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'MusicRoot', MusicPage.Values[0]);
+  SetPreviousData(PreviousDataKey, 'DownloadRoot', DownloadPage.Values[0]);
 end;

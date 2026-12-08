@@ -30,9 +30,10 @@ type startupError struct {
 func (e startupError) Error() string { return e.err.Error() }
 
 type Config struct {
-	Root, Token string
-	Port        int
-	Downloader  downloaderConfig
+	Root, Token           string
+	Port                  int
+	Downloader            downloaderConfig
+	PreviewSpotifyVersion string `json:",omitempty"`
 }
 
 func readJSON(path string, destination any) error {
