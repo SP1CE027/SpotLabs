@@ -38,7 +38,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $prior = Join-Path $node 'yt-dlp-2026.12.06.003813.exe'
           Get-PinnedFile 'https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.06.003813/yt-dlp.exe' '9db0ba46560d444d555a1629752d2e9cd7316ce2ffe4bf074595c23b46f640f1' $prior
-          python -B tests/test_downloader_update.py $prior "$node/runtime/bin"
+          & "$node/runtime/bin/python/python.exe" -I -B tests/test_downloader_update.py $prior "$node/runtime/bin"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
