@@ -17,6 +17,8 @@ jobs:
         run: ./packaging/Test-Source.ps1
       - shell: pwsh
         run: ./tests/Test-PreviewPolicy.ps1
+      - shell: powershell
+        run: ./tests/Test-VersionMaintenance.ps1
       - shell: pwsh
         run: ./packaging/Get-Compiler.ps1
       - shell: pwsh
@@ -34,6 +36,8 @@ jobs:
           $node = Join-Path $env:RUNNER_TEMP 'spotlabs-downloader'
           $payload = "$env:LOCALAPPDATA/SpotLabs/build-cache/bundle"
           Initialize-SpotLabsDownloader $node "$node/runtime" $payload
+          & "$node/runtime/bin/python/python.exe" -I -B tests/test_downloader_destinations.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tests/test_downloader_bridge.py $payload "$node/runtime/bin/python/python.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $prior = Join-Path $node 'yt-dlp-2026.12.06.003813.exe'
@@ -78,6 +82,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libmpv2 ffmpeg alsa-utils dbus-bin dbus-daemon python3-mutagen python3-venv xdg-user-dirs
+          python3 -I -B tests/test_downloader_destinations.py
           dbus-run-session -- python3 -I -B tests/test_linux_bundle.py dist/linux-development/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

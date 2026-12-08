@@ -48,3 +48,14 @@ func privateCommand(ctx context.Context, name string, args ...string) *exec.Cmd 
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	return cmd
 }
+
+func platformMaintenanceCommand(action string) (*exec.Cmd, error) {
+	script := filepath.Join(os.Getenv("LOCALAPPDATA"), "SpotLabs", "packaging", "DesktopMaintenance.ps1")
+	if err := maintenanceScript(script); err != nil {
+		return nil, err
+	}
+	program := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.Command(program, "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", script, "-Action", action)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
+	return cmd, nil
+}

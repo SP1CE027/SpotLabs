@@ -34,7 +34,7 @@ func normalizeEditableTags(tags map[string]string) {
 }
 
 // FFmpeg exposes Ogg picture comments as video packets, but the Ogg muxer cannot copy those packets.
-func (lib *Library) writeOggTags(ctx context.Context, source, destination string, fields map[string]string) error {
+func (lib *Library) writeOggTags(ctx context.Context, source, destination, cover string, fields map[string]string) error {
 	if lib.oggPython == "" || lib.oggEditor == "" {
 		return errors.New("editing Ogg tags with embedded artwork requires the installed SpotLabs Python runtime")
 	}
@@ -62,7 +62,7 @@ func (lib *Library) writeOggTags(ctx context.Context, source, destination string
 	if err != nil {
 		return err
 	}
-	command := privateCommand(ctx, lib.oggPython, "-I", "-B", lib.oggEditor, destination)
+	command := privateCommand(ctx, lib.oggPython, "-I", "-B", lib.oggEditor, destination, cover)
 	command.Stdin = bytes.NewReader(payload)
 	if err := command.Run(); err != nil {
 		return errors.New("the Ogg tags and artwork could not be preserved on the edited copy")
@@ -94,9 +94,6 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 		return errors.New("the track is no longer in the library")
 	}
 	ogg := track.Container == "ogg" && (track.Codec == "opus" || track.Codec == "vorbis")
-	if len(cover) > 0 && !artworkEditable(track.path) {
-		return errors.New("embedded artwork editing is available for FLAC, MP3 and M4A files")
-	}
 	if !ogg && !artworkEditable(track.path) {
 		return errors.New("metadata editing is available for FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis files")
 	}
@@ -125,6 +122,7 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 	input := []string{"-nostdin", "-v", "error", "-protocol_whitelist", "file",
 		"-format_whitelist", audioFormats, "-i", track.path}
 	args := slices.Clone(input)
+	coverPath := ""
 	if len(cover) > 0 {
 		image, err := os.CreateTemp(hidden, "pending-cover-*.png")
 		if err != nil {
@@ -136,6 +134,7 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 		if writeErr != nil || closeErr != nil {
 			return errors.New("the artwork could not be staged")
 		}
+		coverPath = image.Name()
 		args = append(args, "-protocol_whitelist", "file", "-f", "png_pipe", "-i", image.Name(),
 			"-map", "1:v:0", "-map", "0", "-map", "-0:v:disp:attached_pic?", "-disposition:v:0", "attached_pic",
 			"-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)")
@@ -157,8 +156,8 @@ func (lib *Library) editMetadata(ctx context.Context, id string, fields map[stri
 	}
 	args = append(args, output.Name())
 	ffmpeg := mediaTool(lib.tools, "ffmpeg")
-	if ogg && track.Picture {
-		if err := lib.writeOggTags(ctx, track.path, output.Name(), fields); err != nil {
+	if ogg && (track.Picture || coverPath != "") {
+		if err := lib.writeOggTags(ctx, track.path, output.Name(), coverPath, fields); err != nil {
 			return err
 		}
 	} else if err := privateCommand(ctx, ffmpeg, args...).Run(); err != nil {

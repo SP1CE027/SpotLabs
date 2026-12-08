@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -39,4 +40,27 @@ func reparse(info fs.FileInfo) bool { return info.Mode()&os.ModeSymlink != 0 }
 
 func privateCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, name, args...)
+}
+
+func platformMaintenanceCommand(action string) (*exec.Cmd, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	script := filepath.Join(filepath.Dir(executable), "desktop-maintenance.py")
+	if err := maintenanceScript(script); err != nil {
+		return nil, err
+	}
+	for _, terminal := range []struct{ name, flag string }{
+		{"x-terminal-emulator", "-e"}, {"konsole", "-e"}, {"xfce4-terminal", "-x"},
+		{"gnome-terminal", "--"}, {"kgx", "--"}, {"kitty", "--"}, {"xterm", "-e"},
+	} {
+		program := filepath.Join("/usr/bin", terminal.name)
+		if info, err := os.Stat(program); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			cmd := exec.Command(program, terminal.flag, "/usr/bin/python3", "-I", "-B", script, action)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			return cmd, nil
+		}
+	}
+	return nil, fmt.Errorf("no supported desktop terminal was found for SpotLabs maintenance")
 }

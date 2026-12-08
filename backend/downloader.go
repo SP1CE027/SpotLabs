@@ -21,13 +21,55 @@ type downloaderConfig struct {
 }
 
 type downloadRequest struct {
-	Action         string         `json:"action"`
-	URLs           []string       `json:"urls,omitempty"`
-	Playlist       string         `json:"playlist,omitempty"`
-	Profile        string         `json:"profile,omitempty"`
-	BrowserConsent bool           `json:"browserConsent,omitempty"`
-	Settings       map[string]any `json:"settings,omitempty"`
-	SourceDatabase string         `json:"sourceDatabase,omitempty"`
+	Action         string               `json:"action"`
+	URLs           []string             `json:"urls,omitempty"`
+	Playlist       string               `json:"playlist,omitempty"`
+	Profile        string               `json:"profile,omitempty"`
+	BrowserConsent bool                 `json:"browserConsent,omitempty"`
+	Settings       map[string]any       `json:"settings,omitempty"`
+	SourceDatabase string               `json:"sourceDatabase,omitempty"`
+	Destination    *downloadDestination `json:"destination,omitempty"`
+}
+
+type downloadDestination struct {
+	Root   string `json:"root"`
+	Mode   string `json:"mode"`
+	Folder string `json:"folder"`
+}
+
+type downloadRoot struct {
+	Path    string   `json:"path"`
+	Folders []string `json:"folders"`
+}
+
+func (lib *Library) downloadRoots() []downloadRoot {
+	result := make([]downloadRoot, 0)
+	for _, root := range lib.musicRoots() {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		choice := downloadRoot{Path: root, Folders: []string{}}
+		for _, entry := range entries {
+			if entry.IsDir() && entry.Name() != ".spotlabs-download-stage" && entry.Name() != ".spotlabs-metadata" {
+				choice.Folders = append(choice.Folders, entry.Name())
+			}
+		}
+		result = append(result, choice)
+	}
+	return result
+}
+
+func (lib *Library) validateDownloadDestination(destination *downloadDestination) error {
+	if destination == nil || destination.Root == "" && destination.Mode == "" && destination.Folder == "" {
+		return nil
+	}
+	for _, root := range lib.musicRoots() {
+		if root == destination.Root {
+			return nil
+		}
+	}
+	return errors.New("choose a configured SpotLabs library folder")
 }
 
 type downloadEvent struct {
@@ -84,7 +126,7 @@ func interruptibleDownload(action string) bool {
 	return false
 }
 
-func (d *downloader) request(ctx context.Context, request downloadRequest) error {
+func (d *downloader) request(ctx context.Context, request downloadRequest, roots []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.state.Available {
@@ -100,7 +142,7 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 	case "download", "resume", "retry", "sync", "upgrade", "verify", "repair-artwork",
 		"preview", "status", "profiles", "auth", "open-logs", "open-destination",
 		"check-updates", "update", "rollback-update", "diagnostics", "settings", "save-settings", "clear-queue",
-		"clear-completed-history", "import-tracking":
+		"clear-completed-history", "import-tracking", "reset-profile":
 	default:
 		return errors.New("unknown downloader operation")
 	}
@@ -112,7 +154,9 @@ func (d *downloader) request(ctx context.Context, request downloadRequest) error
 		"import runpy,sys; sys.path.insert(0,sys.argv[1]); runpy.run_path(sys.argv[2],run_name='__main__')",
 		filepath.Dir(d.config.Worker), d.config.Worker)
 	cmd.Dir = filepath.Dir(d.config.Worker)
-	cmd.Env = append(os.Environ(), "SPOTLABS_DOWNLOADER_DATA="+d.config.Data, "SPOTLABS_DOWNLOADER_SAVES="+d.config.Saves)
+	allowedRoots, _ := json.Marshal(roots)
+	cmd.Env = append(os.Environ(), "SPOTLABS_DOWNLOADER_DATA="+d.config.Data, "SPOTLABS_DOWNLOADER_SAVES="+d.config.Saves,
+		"SPOTLABS_DOWNLOADER_ROOTS="+string(allowedRoots))
 	output, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()

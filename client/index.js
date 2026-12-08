@@ -211,8 +211,8 @@ function LocalLibrary({ bridge }) {
   function trackMenu(anchor, track, point) {
     if (!anchor) return;
     const liked = Boolean(saved.favorites?.[track.id]);
-    const artworkEditable = /\.(flac|mp3|m4a)$/i.test(track.filename);
-    const tagsEditable = artworkEditable || track.container === "ogg" && ["opus","vorbis"].includes(track.codec);
+    const artworkEditable = /\.(flac|mp3|m4a)$/i.test(track.filename) || track.container === "ogg" && ["opus","vorbis"].includes(track.codec);
+    const tagsEditable = artworkEditable;
     const items = [
       {title:"Play next", onClick:() => bridge.command("queue",{id:track.id,flag:true})},
       {title:"Add to queue", onClick:() => bridge.command("queue",{id:track.id})},
@@ -347,6 +347,28 @@ function LocalLibrary({ bridge }) {
     [...new Map(tracks.filter(track=>track.album).map(track=>[albumKey(track),track])).values()].slice(0,8) : [], [tracks,isHome]);
   const homeArtists = useMemo(() => isHome ?
     [...new Map(tracks.filter(track=>track.artist).map(track=>[track.artist,track])).values()].slice(0,8) : [], [tracks,isHome]);
+  const collectionFavorites = saved.collectionFavorites;
+  const likedCollections = useMemo(() => {
+    if (!isHome || !collectionFavorites) return [];
+    const tiles = new Map();
+    for (const track of tracks) {
+      for (const [id,name] of [[track.album && "album:"+albumKey(track),track.album],
+                               [track.artist && "artist:"+track.artist,track.artist]]) {
+        if (id && collectionFavorites[id] && !tiles.has(id)) tiles.set(id, {key:id,title:name,art:track.art && track.id+"/"+track.art});
+      }
+    }
+    return [...tiles.values()].slice(0,16);
+  }, [tracks,isHome,collectionFavorites]);
+  const recommendations = useMemo(() => {
+    if (!isHome) return [];
+    const scores = new Map();
+    for (const track of tracks) {
+      const score = Math.min(saved.history?.[track.id]?.count || 0, 4) + (saved.favorites?.[track.id] ? 3 : 0);
+      if (score) scores.set(track.folder, (scores.get(track.folder) || 0) + score);
+    }
+    return playlists.filter(item => item.ID.startsWith("folder-") && scores.has(item.ID))
+      .sort((a,b) => scores.get(b.ID)-scores.get(a.ID) || a.Name.localeCompare(b.Name)).slice(0,6);
+  }, [tracks,playlists,isHome,favoriteKeys,historyKeys]);
   function homeShelf(label, tiles) {
     return tiles.length ? h("section",{className:"lh-home-shelf"},
       h("h2",null,label),h("div",{className:"lh-home-grid"}, ...tiles.map(({key,title,art,go}) =>
@@ -458,6 +480,8 @@ function LocalLibrary({ bridge }) {
         h("h1",null,"Local Music"),
         h("div",{className:"lh-home-shortcuts"}, nav("all","All Songs",tracks.length),nav("favorites","Liked Songs"),nav("recent","Recently played")),
         homeShelf("Your Playlists",directories.map(item=>({key:item.ID,title:item.Name,art:item.Art,go:()=>choose(item.ID)}))),
+        homeShelf("Suggested local playlists",recommendations.map(item=>({key:item.ID,title:item.Name,art:item.Art,go:()=>choose(item.ID)}))),
+        homeShelf("Favourite albums and artists",likedCollections.map(item=>({...item,go:()=>choose(item.key)}))),
         homeShelf("Recently played",selectTracks({collection:"recent",tracks,saved}).slice(0,8).map(track=>({
           key:track.id,title:track.title,art:track.art && track.id+"/"+track.art,go:()=>bridge.command("play",{id:track.id,queue:[]})
         }))),
@@ -482,6 +506,10 @@ function LocalLibrary({ bridge }) {
           control(collectionIcon("shuffle"), () => bridge.command("shuffle",{flag:!bridge.snapshot().state?.saved?.shuffle}),
             {className:"lh-action-icon","aria-label":"Shuffle","aria-pressed":Boolean(saved.shuffle),disabled:!connected}),
           selected?.ID.startsWith("folder-") && control("Edit cover", editCover, {className:"lh-chip"}),
+          !terms.length && (collection.startsWith("album:") || collection.startsWith("artist:")) &&
+            control(collectionFavorites?.[collection] ? "Remove favourite" : "Add to favourites", () =>
+              bridge.command("favorite-collection", {id:collection, flag:!collectionFavorites?.[collection]}),
+              {className:"lh-chip", "aria-pressed":Boolean(collectionFavorites?.[collection]), disabled:!connected || !filtered.length}),
           control(h(react.Fragment,null,collectionIcon("sort"),sortOptions.find(([key])=>key===sort)[1]),
             event=>openSort(event.currentTarget), {className:"lh-sort","aria-label":"Sort by "+sortOptions.find(([key])=>key===sort)[1],
               "aria-haspopup":"menu","aria-expanded":false})
@@ -531,6 +559,7 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
   const [path, setPath] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   useEffect(() => {
     if (!connected) return;
     let live = true;
@@ -558,8 +587,9 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
   return h("section", {className:"lh-section lh-management"},
     h("h1", null, "Control Centre"),
     h("div", {className:"lh-tabs"},
-      control("Audio Output", () => setPanel("output"), {className:"lh-chip"}),
-      control("Downloads", () => setPanel("downloads"), {className:"lh-chip"})),
+      control("Audio Output", () => setPanel("output"), {className:"lh-chip"})),
+    h("details", {onToggle:event => setDownloadsOpen(event.currentTarget.open)}, h("summary", null, "Downloads"),
+      downloadsOpen && h(DownloadCentre, {bridge, connected, embedded:true})),
     h("h2", null, "Library folders"),
     roots && h("ul", {className:"lh-queue"}, ...roots.map(item =>
       h("li", {key:item.path},
@@ -584,7 +614,7 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
       Spicetify.Config?.custom_apps?.includes("marketplace") &&
         control("Spicetify Marketplace", () => Spicetify.Platform.History.push("/marketplace"), {className:"lh-chip"})),
     installation && h(SpotLabsUpdates, {bridge, connected, installation}),
-    h(SpotLabsMaintenance, {bridge, library, roots}),
+    h(SpotLabsMaintenance, {bridge, connected, library, roots}),
     installation && h("section", null,
       h("h2", null, "About"),
       h("p", null, "SpotLabs " + installation.release + (installation.preview ? " preview" : "") + " · Beyond streaming."),
@@ -594,7 +624,25 @@ function ControlCentre({bridge, connected, library, setSmartPlaylists, setPanel,
       h("a", {href:"https://github.com/SP1CE027/SpotLabs", target:"_blank", rel:"noreferrer"}, "Project and third-party notices")));
 }
 
-function SpotLabsMaintenance({bridge, library, roots}) {
+function DesktopMaintenanceActions({bridge, connected, actions}) {
+  const [status, setStatus] = useState("");
+  const [working, setWorking] = useState(false);
+  async function open(action) {
+    setWorking(true);
+    setStatus("");
+    try {
+      await bridge.desktopMaintenance(action);
+      setStatus("Desktop maintenance opened.");
+    } catch (error) { setStatus(error.message); }
+    finally { setWorking(false); }
+  }
+  return h(react.Fragment, null, h("div", {className:"lh-tabs"},
+    ...actions.map(([action,label]) => control(label, () => open(action),
+      {key:action, className:"lh-chip", disabled:working || !connected}))),
+    status && h("p", {role:"status"}, status));
+}
+
+function SpotLabsMaintenance({bridge, connected, library, roots}) {
   const [diagnostics, setDiagnostics] = useState(null);
   const [error, setError] = useState("");
   const [requesting, setRequesting] = useState(false);
@@ -617,6 +665,8 @@ function SpotLabsMaintenance({bridge, library, roots}) {
       h("dt", null, "Audio backend"), h("dd", null, `${health.audio} · ${health.version} · Protocol ${health.protocol}`),
       h("dt", null, "Library"), h("dd", null, `${library.tracks?.length || 0} tracks · ${(roots || []).filter(root => root.available).length} available folders`),
       h("dt", null, "Downloader"), h("dd", null, downloadState)),
+    h(DesktopMaintenanceActions, {bridge, connected, actions:[
+      ["logs","Open installation and backend logs"], ["repair","Repair SpotLabs"], ["reset-index","Rebuild cached library index"]]}),
     h("a", {href:"https://github.com/SP1CE027/SpotLabs#repair-and-compatibility", target:"_blank", rel:"noreferrer"}, "Repair and recovery instructions"));
 }
 
@@ -652,6 +702,15 @@ function SpotLabsUpdates({bridge, connected, installation}) {
     installation.approvedSpotify && h("p", null, "Latest Spotify build approved for stable use: " + installation.approvedSpotify),
     installation.spotifyType && h("p", null, "Spotify installation: " + installation.spotifyType),
     control(checking ? "Checking…" : "Check for SpotLabs releases", check, {className:"lh-chip", disabled:!connected || checking}),
+    h("details", null, h("summary", null, "Install or recover SpotLabs"),
+      h(DesktopMaintenanceActions, {bridge, connected, actions:[
+        ["update-check","Verify signed update"], ["update-install","Install update"],
+        ["update-rollback","Roll back SpotLabs"], ["update-recover","Recover interrupted SpotLabs update"]]})),
+    h("details", null, h("summary", null, "Manage Spotify version"),
+      h(DesktopMaintenanceActions, {bridge, connected, actions:[
+        ["spotify-status","Spotify and version-lock status"], ["spotify-install","Install an approved Spotify version"],
+        ["spotify-lock","Hold Spotify version"], ["spotify-unlock","Release Spotify hold"],
+        ["spotify-rollback","Roll back Spotify"], ["spotify-recover","Recover interrupted Spotify installation"]]})),
     (error || result) && h("p", {role:"status"}, error || messages[result.status]),
     result?.page && h("a", {href:result.page, target:"_blank", rel:"noreferrer"}, "View release on GitHub"),
     result?.notes && h("details", null, h("summary", null, "Release notes"),
@@ -665,7 +724,29 @@ function SpotLabsUpdates({bridge, connected, installation}) {
         })[item.action]].join(" · ")))) : history && h("p", null, "No SpotLabs updates recorded.")));
 }
 
-function DownloadCentre({bridge, connected}) {
+const defaultDownloadDestination = {root:"", mode:"", folder:""};
+
+function DownloadDestination({choices, value, onChange, disabled, inherit = false, allowNew = true}) {
+  const folders = choices.find(choice => choice.path === value.root)?.folders || [];
+  return h("fieldset", {disabled}, h("legend", null, "Download destination"),
+    h("label", null, "Library root", h("select", {value:value.root, onChange:event => {
+      const root = event.target.value;
+      onChange(root === "@saved" ? null : root ? {root, mode:"root", folder:""} : defaultDownloadDestination);
+    }}, inherit && h("option", {value:"@saved"}, "Saved download destination"), h("option", {value:""}, "Configured downloads folder"),
+      ...choices.map(choice => h("option", {key:choice.path, value:choice.path}, choice.path)))),
+    value.root && h("label", null, "Playlist folder", h("select", {value:value.mode,
+      onChange:event => onChange({...value, mode:event.target.value, folder:""})},
+      h("option", {value:"root"}, "Create a folder using each source playlist title"),
+      h("option", {value:"existing", disabled:!folders.length}, "Use an existing playlist"),
+      allowNew && h("option", {value:"new"}, "Name a new playlist folder"))),
+    value.mode === "existing" && h("label", null, "Existing playlist", h("select", {value:value.folder, required:true,
+      onChange:event => onChange({...value, folder:event.target.value})}, h("option", {value:""}, "Choose a playlist"),
+      ...folders.map(folder => h("option", {key:folder, value:folder}, folder)))),
+    value.mode === "new" && h("label", null, "New playlist name", h("input", {value:value.folder, required:true, maxLength:100,
+      onChange:event => onChange({...value, folder:event.target.value})})));
+}
+
+function DownloadCentre({bridge, connected, embedded = false}) {
   const [job, setJob] = useState(null);
   const [tools, setTools] = useState(null);
   const [diskFree, setDiskFree] = useState(null);
@@ -681,6 +762,9 @@ function DownloadCentre({bridge, connected}) {
   const [selected, setSelected] = useState("");
   const [library, setLibrary] = useState(null);
   const [settings, setSettings] = useState(null);
+  const [destinations, setDestinations] = useState([]);
+  const [destination, setDestination] = useState(null);
+  const [defaultDestination, setDefaultDestination] = useState(defaultDownloadDestination);
   const [submitting, setSubmitting] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [sourceDatabase, setSourceDatabase] = useState("");
@@ -707,6 +791,14 @@ function DownloadCentre({bridge, connected}) {
     return () => { closed = true; clearTimeout(timer); };
   }, [bridge, connected]);
 
+  useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    bridge.readDownloadDestinations().then(choices => { if (live) setDestinations(choices); })
+      .catch(issue => { if (live) setError(issue.message); });
+    return () => { live = false; };
+  }, [bridge, connected]);
+
   const terminal = job?.events?.findLast(entry => entry.event === "result" || entry.event === "error");
   const progress = job?.events?.findLast(entry => entry.event === "progress")?.data;
   const queue = job?.events?.findLast(entry => entry.event === "queue")?.data || library;
@@ -714,7 +806,12 @@ function DownloadCentre({bridge, connected}) {
   useEffect(() => {
     if (!terminal || terminal.event !== "result") return;
     if (job.action === "profiles") setProfiles(terminal.data);
-    if (job.action === "settings") setSettings(terminal.data);
+    if (job.action === "settings") {
+      const {destination: savedDestination, ...preferences} = terminal.data;
+      setSettings(preferences);
+      setDefaultDestination(savedDestination?.root ? savedDestination : defaultDownloadDestination);
+    }
+    if (job.action === "reset-profile") { setProfile(""); setConsent(false); }
     if (job.action === "import-tracking") setSourceDatabase("");
     if (terminal.data?.playlists) setLibrary(terminal.data);
     if (terminal.data?.tools) {
@@ -746,17 +843,21 @@ function DownloadCentre({bridge, connected}) {
   const availableUpdates = terminal?.data?.availableUpdates;
   const imported = terminal?.data?.imported;
   const playlist = selected || undefined;
+  const canDownload = inputs.length && ((!destination || (destination.mode !== "existing" && destination.mode !== "new")) || destination.folder.trim()) &&
+    !(destination?.mode === "new" && inputs.length !== 1);
 
 
   return h("section", {className:"lh-section lh-management"},
-    h("h1", null, "Downloads"),
+    !embedded && h("h1", null, "Downloads"),
     job?.available === false && h("p", {role:"status"}, "The downloader runtime is unavailable."),
     h("label", null, "Playlist URLs", h("textarea", {rows:4, value:urls,
       onChange:event => setUrls(event.target.value), placeholder:"One YouTube or YouTube Music playlist URL per line",
       disabled:busy})),
+    h(DownloadDestination, {choices:destinations, value:destination || {...defaultDownloadDestination, root:"@saved"},
+      onChange:setDestination, disabled:busy, inherit:true}),
     h("div", {className:"lh-tabs"},
       button("Preview", "preview", inputs.length !== 1, {urls:inputs}),
-      button("Download", "download", !inputs.length, {urls:inputs}),
+      button("Download", "download", !canDownload, {urls:inputs, destination:destination || undefined}),
       button("Resume", "resume", false, {playlist}),
       button("Open destination", "open-destination", false, {playlist})),
     preview && h("p", null, preview.title + " · " + preview.accessible + " accessible tracks"),
@@ -818,24 +919,36 @@ function DownloadCentre({bridge, connected}) {
       profile && h("label", null, h("input", {type:"checkbox",checked:consent,disabled:busy,
         onChange:event=>setConsent(event.target.checked)}), "Allow SpotLabs to read the selected Firefox session"),
       button("Check sign-in", "auth", !profile || !consent),
+      button("Reset Firefox selection", "reset-profile"),
       job?.action === "auth" && terminal?.event === "result" &&
         h("p",{role:"status"},terminal.data.signedIn ? "YouTube accepted the Firefox session." : "No YouTube sign-in cookies detected.")),
     h("details", null, h("summary", null, "Downloader settings"),
       button("Load settings", "settings"),
       settings && h("form", {className:"lh-management-form", onSubmit:event => {
         event.preventDefault();
-        dispatch("save-settings", {settings});
+        dispatch("save-settings", {settings, destination:defaultDestination});
       }}, ...[["workers","Initial workers",1,8],["max_workers","Maximum workers",1,8],
-        ["fragments","Fragments",1,8],["reserve_mib","Free-space reserve (MiB)",64,32768]].map(([key,label,min,max]) =>
+        ["fragments","Fragments",1,8],["reserve_mib","Free-space reserve (MiB)",64,32768],
+        ["bandwidth_kib","Bandwidth per track (KiB/s, 0 for unlimited)",0,1048576],
+        ["network_retries","Network retries",1,10],["fragment_retries","Fragment retries",1,20],
+        ["cookie_batch_size","Tracks per Firefox session check",1,100],["cookie_max_minutes","Minutes per Firefox session check",1,20],
+        ["track_timeout","Track timeout (seconds)",90,1800]].map(([key,label,min,max]) =>
         h("label",{key},label,h("input",{type:"number",min,max,value:settings[key],required:true,
           onChange:event=>setSettings({...settings,[key]:Number(event.target.value)})}))),
         h("label", null, h("input",{type:"checkbox",checked:settings.adaptive,
           onChange:event=>setSettings({...settings,adaptive:event.target.checked})}), "Adaptive workers"),
+        h("label", null, h("input",{type:"checkbox",checked:settings.aria2,
+          onChange:event=>setSettings({...settings,aria2:event.target.checked})}), "Use aria2 for eligible large files"),
+        h("label", null, "Audio quality", h("select", {value:settings.audio_quality,
+          onChange:event=>setSettings({...settings,audio_quality:event.target.value})},
+          h("option", {value:"best"}, "Best available"), h("option", {value:"standard"}, "Prefer standard where available"))),
+        h(DownloadDestination, {choices:destinations, value:defaultDestination, onChange:setDefaultDestination, disabled:busy, allowNew:false}),
         h("button",{type:"submit",className:"lh-chip",disabled:busy},"Save settings"))),
     h("div", {role:"status"}, error || (terminal?.event === "error" && terminal.data.message) ||
       (job?.running ? "Download operation running" : terminal?.data?.cancelled ? "Cancelled" :
         terminal?.data?.paused ? "Paused" : terminal?.event === "result" ? "Operation finished" : "")),
-    verification && h("p", null, `${verification.verified} verified · ${verification.missing} missing · ${verification.needsRepair} need repair`),
+    verification && h("p", null, `${verification.verified} verified · ${verification.missing} missing · ${verification.needsRepair} need repair` +
+      (verification.unavailable ? ` · ${verification.unavailable} unavailable or redirected` : "")),
     artwork && h("p", null, `${artwork.repaired} artwork repairs · ${artwork.attempted} attempted · ${artwork.total} eligible`),
     imported && h("p", null, `${imported.tracks} tracked files and ${imported.playlists} playlists imported · ${imported.existing} already tracked · ${imported.skipped} skipped`),
     availableUpdates && (Object.keys(availableUpdates).length ? h("ul", {"aria-label":"Updates available from upstream"},
@@ -850,7 +963,8 @@ function DownloadCentre({bridge, connected}) {
       ...progress.active.map((item,index) => h("div", {key:item.title+"-"+index},
         h("p", null, [item.title,item.stage,item.codec].filter(Boolean).join(" · ")),
         item.totalBytes > 0 && item.bytes !== null && h("progress",{max:item.totalBytes, value:item.bytes, "aria-label":item.title}),
-        item.bytesPerSecond > 0 && h("span", null, " "+Math.round(item.bytesPerSecond/1024)+" KiB/s")))),
+        item.bytesPerSecond > 0 && h("span", null, " "+Math.round(item.bytesPerSecond/1024)+" KiB/s" +
+          (item.totalBytes > item.bytes ? " · " + bridge.clock((item.totalBytes-item.bytes)/item.bytesPerSecond) + " left" : ""))))),
     ...playlistEvents.map(({data},index) => h("p",{key:data.id+"-"+index},data.message || "Playlist "+data.status)));
 }
 
@@ -891,13 +1005,14 @@ function ListeningStatistics({bridge, connected}) {
 
 const smartFields = [
   ["artist","Artist"], ["album","Album"], ["genre","Genre"], ["codec","Codec"], ["sample-rate","Sample rate (Hz)"],
-  ["liked","Liked tracks"], ["played","Frequently played"], ["lossless","Lossless audio"]
+  ["liked","Liked tracks"], ["played","Frequently played"], ["recently-added","Recently added"], ["lossless","Lossless audio"]
 ];
 const smartFlags = ["liked","played","lossless"];
 
 function matchesSmartPlaylist(rule, track, saved) {
   if (rule.Field === "liked") return Boolean(saved.favorites?.[track.id]);
   if (rule.Field === "played") return (saved.history?.[track.id]?.count || 0) >= 2;
+  if (rule.Field === "recently-added") return track.added > 0 && Date.now()/1000 - track.added <= Number(rule.Value)*86400;
   if (rule.Field === "sample-rate") return track.rate === Number(rule.Value);
   if (rule.Field === "lossless") return /^(flac|alac|ape|wavpack|tta|pcm_.+)$/.test(track.codec);
   const candidate = rule.Field === "genre" ? track.tags?.genre : track[rule.Field];
@@ -937,7 +1052,7 @@ function SmartPlaylists({bridge, connected, entries, setEntries, open}) {
       h("label",null,"Name",h("input",{value:edit.Name,required:true,maxLength:100,onChange:event=>setEdit({...edit,Name:event.target.value})})),
       h("label",null,"Rule",h("select",{value:edit.Field,onChange:event=>setEdit({...edit,Field:event.target.value,Value:""})},
         ...smartFields.map(([value,label])=>h("option",{key:value,value},label)))),
-      !smartFlags.includes(edit.Field) && h("label",null,"Match",h("input",{value:edit.Value,required:true,maxLength:100,
+      !smartFlags.includes(edit.Field) && h("label",null,edit.Field === "recently-added" ? "Days since added" : "Match",h("input",{value:edit.Value,required:true,maxLength:100,
         type:edit.Field==="sample-rate" ? "number" : "text",onChange:event=>setEdit({...edit,Value:event.target.value})})),
       h("button",{type:"submit",className:"lh-chip",disabled:busy || !connected},edit.ID ? "Save changes" : "Create playlist")),
     message && h("p",{role:"status"},message));

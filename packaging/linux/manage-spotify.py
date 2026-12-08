@@ -21,6 +21,7 @@ APT = '/usr/bin/apt-get'
 MARK = '/usr/bin/apt-mark'
 DPKG = '/usr/bin/dpkg-query'
 DEB = '/usr/bin/dpkg-deb'
+BSDTAR = '/usr/bin/bsdtar'
 AUTHENTICATED = ('-o', 'APT::Get::AllowUnauthenticated=false',
                  '-o', 'Acquire::AllowInsecureRepositories=false')
 
@@ -28,6 +29,22 @@ AUTHENTICATED = ('-o', 'APT::Get::AllowUnauthenticated=false',
 def state_dir():
     state = Path(os.environ.get('XDG_STATE_HOME', ''))
     return (state if state.is_absolute() else Path.home() / '.local/state') / 'spotlabs'
+
+
+def package_system():
+    try:
+        release = Path('/etc/os-release').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        release = []
+    values = dict(line.split('=', 1) for line in release if line.startswith(('ID=', 'ID_LIKE=')))
+    family = (values.get('ID', '') + ' ' + values.get('ID_LIKE', '')).replace('"', '').replace("'", '').split()
+    if set(family) & {'arch', 'cachyos', 'manjaro', 'endeavouros', 'garuda'} and Path('/usr/bin/pacman').is_file():
+        return 'pacman'
+    if Path(DPKG).is_file() and Path(APT).is_file():
+        return 'apt'
+    if Path('/usr/bin/pacman').is_file():
+        return 'pacman'
+    return 'unknown'
 
 
 @contextmanager
@@ -154,9 +171,36 @@ def prepare_package(catalog, version, target, local=None):
             output.write(block)
     if digest.hexdigest() != pin['sha256']:
         raise RuntimeError('The Spotify package did not match its trusted SHA-256 digest.')
-    for field, value in (('Package', PACKAGE), ('Version', version), ('Architecture', 'amd64')):
-        if native(DEB, '-f', target, field, capture=True).stdout.strip() != value:
+    fields = {'Package': PACKAGE, 'Version': version, 'Architecture': 'amd64'}
+    if Path(DEB).is_file():
+        metadata = {field: native(DEB, '-f', target, field, capture=True).stdout.strip() for field in fields}
+    else:
+        with tempfile.TemporaryDirectory(prefix='spotify-deb-control-', dir=target.parent) as scratch:
+            data = deb_member(target, 'control.tar', Path(scratch))
+            control = native(BSDTAR, '-xOf', data, './control', capture=True).stdout
+            metadata = {key: value.strip() for key, _, value in (line.partition(':') for line in control.splitlines())}
+    for field, value in fields.items():
+        if metadata.get(field) != value:
             raise RuntimeError(f'The Spotify package has an unexpected {field.lower()}.')
+
+
+def deb_member(package, name, workspace):
+    archive = native(BSDTAR, '-tf', package, capture=True).stdout.splitlines()
+    matches = [item for item in archive if item in (name, name + '.xz', name + '.gz', name + '.zst')]
+    if len(matches) != 1:
+        raise RuntimeError('The pinned Spotify archive has an unexpected Debian package layout.')
+    native(BSDTAR, '-xf', package, '-C', workspace, matches[0])
+    return workspace / matches[0]
+
+
+def unpack_private(package, workspace):
+    if Path(DEB).is_file():
+        native(DEB, '-x', package, workspace)
+    else:
+        workspace.mkdir()
+        data = deb_member(package, 'data.tar', workspace)
+        native(BSDTAR, '-xf', data, '-C', workspace)
+    return workspace / 'usr/share/spotify'
 
 
 def apply_package(file, version, marker):

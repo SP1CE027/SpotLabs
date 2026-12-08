@@ -2,6 +2,7 @@ package main
 
 import (
 	crand "crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,22 +21,23 @@ type History struct {
 }
 
 type Saved struct {
-	Current   string             `json:"current"`
-	Context   string             `json:"context"`
-	Position  float64            `json:"position"`
-	Paused    bool               `json:"paused,omitempty"`
-	Gapless   bool               `json:"gapless,omitempty"`
-	Queue     []string           `json:"queue"`
-	Priority  int                `json:"queuePriority,omitempty"`
-	Previous  []string           `json:"previous"`
-	Favorites map[string]bool    `json:"favorites"`
-	History   map[string]History `json:"history"`
-	Volume    float64            `json:"volume"`
-	Muted     bool               `json:"muted"`
-	Shuffle   bool               `json:"shuffle"`
-	Repeat    string             `json:"repeat"`
-	Exclusive bool               `json:"exclusive"`
-	Device    string             `json:"device"`
+	Current             string             `json:"current"`
+	Context             string             `json:"context"`
+	Position            float64            `json:"position"`
+	Paused              bool               `json:"paused,omitempty"`
+	Gapless             bool               `json:"gapless,omitempty"`
+	Queue               []string           `json:"queue"`
+	Priority            int                `json:"queuePriority,omitempty"`
+	Previous            []string           `json:"previous"`
+	Favorites           map[string]bool    `json:"favorites"`
+	CollectionFavorites map[string]bool    `json:"collectionFavorites,omitempty"`
+	History             map[string]History `json:"history"`
+	Volume              float64            `json:"volume"`
+	Muted               bool               `json:"muted"`
+	Shuffle             bool               `json:"shuffle"`
+	Repeat              string             `json:"repeat"`
+	Exclusive           bool               `json:"exclusive"`
+	Device              string             `json:"device"`
 }
 
 type operation struct {
@@ -46,6 +49,21 @@ type operation struct {
 	Index   int      `json:"index"`
 	Text    string   `json:"text"`
 	Flag    bool     `json:"flag"`
+}
+
+func validCollectionFavorite(id string) bool {
+	if len(id) > 2048 || strings.ContainsRune(id, 0) {
+		return false
+	}
+	kind, key, found := strings.Cut(id, ":")
+	if !found || strings.TrimSpace(key) == "" {
+		return false
+	}
+	if kind == "artist" {
+		return true
+	}
+	var album []string
+	return kind == "album" && json.Unmarshal([]byte(key), &album) == nil && len(album) == 2 && strings.TrimSpace(album[1]) != ""
 }
 
 type Diagnostics struct {
@@ -640,6 +658,21 @@ func (p *Player) applyLocked(op operation) error {
 			p.saved.Favorites[op.ID] = true
 		} else {
 			delete(p.saved.Favorites, op.ID)
+		}
+	case "favorite-collection":
+		if !validCollectionFavorite(op.ID) {
+			return errors.New("choose a valid local album or artist")
+		}
+		if op.Flag {
+			if p.saved.CollectionFavorites == nil {
+				p.saved.CollectionFavorites = make(map[string]bool)
+			}
+			if len(p.saved.CollectionFavorites) >= 10000 && !p.saved.CollectionFavorites[op.ID] {
+				return errors.New("the collection favorites limit was reached")
+			}
+			p.saved.CollectionFavorites[op.ID] = true
+		} else {
+			delete(p.saved.CollectionFavorites, op.ID)
 		}
 	case "output":
 		if op.Flag && !platformExclusive {

@@ -235,9 +235,11 @@ def get_source(track_id, directory, profile, options, stop, notify, prior=None, 
     guarded = False
     mode = 'upgrade' if upgrade else 'retry' if prior else None
     env = child_environment(directory)
+    if not upgrade and not prior and options.get('audio_quality') == 'standard':
+        env['MUSIC_AUDIO_QUALITY'] = 'standard'
     if mode:
         env.update(MUSIC_QUALITY_MODE=mode, MUSIC_QUALITY_BASELINE=json.dumps(prior or {}))
-    if options['aria2'] and (tool('aria2c')).is_file():
+    if options['aria2'] and not options.get('bandwidth_kib') and (tool('aria2c')).is_file():
         env['MUSIC_ARIA_PATH'] = str(tool('aria2c'))
     fields = '%(.{' + ','.join(SOURCE_KEYS) + '})j'
     args = ytdlp_args(profile, options) + [
@@ -253,6 +255,8 @@ def get_source(track_id, directory, profile, options, stop, notify, prior=None, 
     ]
     if mode:
         args += ['--match-filter', 'music_permitted = 1']
+    if options.get('bandwidth_kib'):
+        args += ['--limit-rate', str(options['bandwidth_kib'] * 1024), '--concurrent-fragments', '1']
 
     def collect(line):
         nonlocal source, issue, ready, guarded

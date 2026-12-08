@@ -80,6 +80,19 @@ P30 remains partial. The native queue prefetches the next compatible ordered tra
 
 Control Centre now reads backend, library and downloader status and authenticated update history. Managed version changes and package rollback are still command-line operations. Downloader destination selection, additional downloader settings and several original feature-register rows remain incomplete. Track these separately from the [account-dependent and physical checklist](MANUAL-ACCEPTANCE.md).
 
+### Closure pass after `80363c6`
+
+| Area | Implemented and checked locally | Remaining evidence or implementation |
+| --- | --- | --- |
+| Downloads and destinations | Downloads selects the configured folder, a library root, an existing playlist, or a new playlist folder. Queue records preserve the choice across pause and resume. Fixtures exercised new and existing playlist placement, safe path boundaries, persistence, settings and Firefox reset. Quality selection, optional per-track bandwidth, worker and fragment limits are applied by the worker. | Sign-in and real provider behavior still require the authorized account test. Shared live CLI and GUI state remains separate across independently installed profiles. Use tracking import to copy eligible state. |
+| Graphical maintenance | Control Centre dispatches a fixed set of actions to the native maintenance commands. Native confirmation is required for changes. Windows and Linux offer repair, updates, recovery, rollback, log access and index rebuild. | The full signed Windows installer transaction and interactive desktop acceptance remain open. A production updater needs the publisher's trust key. |
+| Windows update hold | The isolated staging fixture denied creating, overwriting and renaming update files or folders. Sibling cache writes and unlock passed. | Verify a genuine offered Spotify update in the supported per-user desktop layout. Store-managed and custom layouts are excluded. |
+| Arch and CachyOS | Added private vendor extraction through libarchive and native pacman management. Real pacman installed, upgraded and rolled back locally signed Spotify-named fixtures in an isolated root without changing the guest's system packages. | A genuine approved Arch Spotify package, an actual Arch or CachyOS desktop run and native system configuration for pacman holds are separate. |
+| Playback UI and audio | Frontend regressions cover stale playback updates, seek and volume independence, and animation suspension when hidden. Backend fixtures cover queue handling and embedded and sidecar lyrics. | Actual Spotify taskbar and SMTC, mini-player and fullscreen rendering, lyrics-provider service, physical audio and whole-desktop performance remain desktop acceptance items. |
+| Library and metadata | Local Home shows favourite albums and artists and recommends existing local playlists based on plays and track favourites. Recent additions are available as a Smart Playlist rule. Generated files verified artwork replacement across FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis while preserving encoded audio. | Verify the new controls and recommendations inside Spotify with a populated library. |
+
+Remaining development includes shared live downloader state across separate profiles, graphical batch metadata editing, and support for additional Spotify package types and Linux themes. The per-feature register retains these rows. The manual checklist covers physical and account-dependent behavior separately.
+
 ## Release matrix
 
 Run these process and integration checks in addition to the per-feature acceptance conditions. Each line is separately tracked. `Open` means the complete check still needs release-candidate evidence. `Baseline` means the earlier evidence establishes part of the requirement and must be repeated on the candidate. Public operations stay gated until the release prerequisites are met.

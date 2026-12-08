@@ -161,7 +161,8 @@ test("late library JSON cannot overwrite a newer command's state", async () => {
 test("compact polls keep library views stable while updating the playback clock", async () => {
   const {bridge,timers,requests} = setup();
   bridge.publish({hostBar:true});
-  const initial = {...state(false),revision:2,phase:"paused",saved:{position:10,queue:["next"],favorites:{[track.id]:true}}};
+  const initial = {...state(false),revision:2,phase:"paused",saved:{position:10,queue:["next"],favorites:{[track.id]:true},
+    collectionFavorites:{"artist:Fixture":true}}};
   requests.shift().resolve(response(initial));
   await nextTurn();
   requests.shift().resolve(response(library));
@@ -174,6 +175,7 @@ test("compact polls keep library views stable while updating the playback clock"
   await nextTurn();
   assert.equal(bridge.snapshot().state.saved.position,11);
   assert.deepEqual(bridge.snapshot().state.saved.queue,["next"]);
+  assert.equal(bridge.snapshot().state.saved.collectionFavorites["artist:Fixture"],true);
   assert.equal(bridge.snapshot().state.current,track);
   assert.equal(bridge.libraryView(),view);
 });

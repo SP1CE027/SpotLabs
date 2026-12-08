@@ -28,20 +28,22 @@ At consolidation intake, public `main` was `e74219a`, public `spotlabs-v1.1` was
 
 ## Original downloader menu
 
-| Option | Behavior |
+Downloads and the Downloads section in Control Centre use the same worker. The table maps each standalone entry to its graphical operation. On Linux, the distribution owns system dependency updates.
+
+| Option | Downloads control |
 | --- | --- |
-| 01 | Download one authorized playlist. |
-| 02 | Submit multiple playlist URLs. |
-| 03 | Resume the saved queue or an existing playlist. |
-| 04 | Retry previously failed tracks. |
-| 05 | Refresh tracked playlists and retrieve new or missing tracks. |
-| 06 | Check for meaningful audio-source quality improvements. |
-| 07 | Verify tracked files. Use the artwork action for missing cover art. |
-| 08 | View playlist and session logs. |
-| 09 | Check explicitly authorized Firefox-session status. |
-| 10 | Check and apply verified tool updates. |
-| 11 | Display component versions and available disk space. |
-| 12 | Configure settings and select or reset the Firefox profile. |
+| 01 | Enter one authorized playlist URL, choose a destination, and select **Download**. |
+| 02 | Enter multiple playlist URLs and select **Download**. |
+| 03 | **Resume** the saved queue or a selected tracked playlist. |
+| 04 | **Retry failed tracks**. |
+| 05 | **Sync playlist** to retrieve new or missing tracks. |
+| 06 | **Check quality upgrades**. |
+| 07 | **Verify files** or **Repair artwork**. |
+| 08 | **Open logs**. |
+| 09 | Select and authorize a Firefox profile, then use **Check sign-in**. |
+| 10 | **Check for downloader updates**, **Update downloader tools** and **Restore previous tools** for the Windows-managed runtime. Linux dependencies follow the distribution's update policy. |
+| 11 | **Check dependency versions** displays components and available disk space. |
+| 12 | **Load settings**, **Save settings**, **Detect Firefox profiles** and **Reset Firefox selection**. |
 
 See DL01–DL15 in the [feature register](FEATURES.md) for the individual CLI and GUI acceptance checks.
 

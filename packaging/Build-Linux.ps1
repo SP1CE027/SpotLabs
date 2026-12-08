@@ -10,7 +10,7 @@ $project = Split-Path $PSScriptRoot -Parent
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $release = $compatibility.release
 if ($release -notmatch '^v\d+(?:\.\d+){0,2}(?:-dev)?$') { throw 'Invalid package version.' }
-$approved = @($compatibility.linuxApproved | Where-Object { $_ })
+$approved = @($compatibility.linuxApproved + $compatibility.linuxArchApproved | Where-Object { $_ })
 $verified = $compatibility.releaseVerified -eq $true -and $approved.Count -gt 0
 $channelSuffix = if ($verified -or $LocalAcceptance -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
 $Output = (New-Item -ItemType Directory -Path $Output -Force).FullName
@@ -43,7 +43,7 @@ if ($UpdatePublicKey) {
     if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Expected a base64 Ed25519 public key.' }
     $key | Set-Content -LiteralPath (Join-Path $payload 'update-trust.pub') -Encoding ascii
 }
-foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py','manage-spotify.py','spotlabs-desktop.py','update-spotlabs.py') {
+foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py','manage-spotify.py','manage-arch.py','spotlabs-desktop.py','update-spotlabs.py','desktop-maintenance.py') {
     $source = Join-Path $PSScriptRoot "linux/$file"
     $lf = [IO.File]::ReadAllText($source).Replace([string]([char]13)+[char]10,[string][char]10)
     [IO.File]::WriteAllText((Join-Path $payload $file),$lf,[Text.UTF8Encoding]::new($false))

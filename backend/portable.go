@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"path/filepath"
 	"regexp"
@@ -27,11 +28,12 @@ type portableSettings struct {
 }
 
 type portableData struct {
-	Version        int
-	RootNames      []string
-	Tracks         []portableTrack
-	Settings       portableSettings
-	SmartPlaylists []smartPlaylist
+	Version             int
+	RootNames           []string
+	Tracks              []portableTrack
+	Settings            portableSettings
+	SmartPlaylists      []smartPlaylist
+	CollectionFavorites map[string]bool `json:",omitempty"`
 }
 
 var portableID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -82,6 +84,7 @@ func (p *Player) exportPortable() (portableData, error) {
 	}
 	gapless := p.saved.Gapless
 	result := portableData{Version: 1, RootNames: names, Tracks: []portableTrack{}, SmartPlaylists: smart,
+		CollectionFavorites: maps.Clone(p.saved.CollectionFavorites),
 		Settings: portableSettings{Volume: p.saved.Volume, Muted: p.saved.Muted, Shuffle: p.saved.Shuffle,
 			Repeat: p.saved.Repeat, Gapless: &gapless}}
 	touched := map[string]bool{}
@@ -139,6 +142,22 @@ func (p *Player) importPortable(data portableData) (int, error) {
 	}
 	refs, ids, _ := p.lib.trackReferences()
 	next := p.saved
+	if len(data.CollectionFavorites) > 10000 {
+		return 0, errors.New("too many portable collection favorites")
+	}
+	if len(data.CollectionFavorites) > 0 {
+		next.CollectionFavorites = make(map[string]bool, len(p.saved.CollectionFavorites))
+		maps.Copy(next.CollectionFavorites, p.saved.CollectionFavorites)
+		for id, value := range data.CollectionFavorites {
+			if !value || !validCollectionFavorite(id) {
+				return 0, errors.New("invalid portable collection favorite")
+			}
+			next.CollectionFavorites[id] = true
+		}
+		if len(next.CollectionFavorites) > 10000 {
+			return 0, errors.New("the merged collection favorites limit was reached")
+		}
+	}
 	next.Favorites = make(map[string]bool, len(p.saved.Favorites))
 	for id, value := range p.saved.Favorites {
 		next.Favorites[id] = value

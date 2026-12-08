@@ -102,10 +102,14 @@ def install_python():
 
 def release_files():
     scripts = PAYLOAD / 'downloader/scripts'
+    backend = PAYLOAD / 'bin/spotlabs-backend'
+    if not backend.is_file():
+        backend = PAYLOAD / 'spotlabs-backend'
     files = {
-        Path('spotlabs-backend'): PAYLOAD / 'bin/spotlabs-backend',
+        Path('spotlabs-backend'): backend,
         **{Path(name): PAYLOAD / name for name in
-           ('compatibility.json', 'dependencies.json', 'manage-spotify.py', 'spotlabs-desktop.py', 'update-spotlabs.py')},
+           ('compatibility.json', 'dependencies.json', 'manage-spotify.py', 'manage-arch.py',
+            'manage-backend.py', 'run-backend.sh', 'spotlabs-desktop.py', 'update-spotlabs.py', 'desktop-maintenance.py')},
         **{path.relative_to(PAYLOAD): path for path in (PAYLOAD / 'client').iterdir() if path.is_file()},
         **{path.relative_to(PAYLOAD): path for path in scripts.rglob('*.py')},
     }

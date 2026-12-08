@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../packaging/SpotifyVersions.ps1')
+. (Join-Path $PSScriptRoot '../packaging/SpotifyUpdateLock.ps1')
 $fixture = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ('spotlabs-maintenance-' + [guid]::NewGuid().ToString('N')))).FullName
 $oldAppData = $env:APPDATA
 try {
@@ -48,6 +49,32 @@ try {
         throw 'The failed update did not preserve the prior rollback journal.'
     }
     Write-Host 'Windows Spotify backup, install, validation failure and rollback passed. SpotLabs update journal recovery passed.'
+    $cache = Join-Path $fixture 'Local/Spotify'
+    $staging = Join-Path $cache 'Update'
+    $hold = Join-Path $fixture 'update-lock.json'
+    $null = New-Item -ItemType Directory -Force $staging
+    $cached = Join-Path $staging 'existing.exe'
+    $sibling = Join-Path $cache 'ordinary-cache.txt'
+    [IO.File]::WriteAllText($cached, 'untouched')
+    Set-SpotifyUpdateLock $cache $hold $true
+    try {
+        if ((Get-SpotifyUpdateLockStatus $cache $hold) -ne 'Locked') { throw 'The update hold did not report both rules.' }
+        foreach ($write in @({ [IO.File]::WriteAllText((Join-Path $staging 'new.exe'), 'no') },
+                             { [IO.File]::WriteAllText($cached, 'no') },
+                             { [IO.Directory]::Move($staging, (Join-Path $cache 'Moved')) })) {
+            try { & $write; throw 'The update hold permitted a write or replacement.' }
+            catch {
+                $failureReason = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+                if ($failureReason -isnot [UnauthorizedAccessException] -and ($failureReason.HResult -band 65535) -ne 5) { throw }
+            }
+        }
+        [IO.File]::WriteAllText($sibling, 'normal cache writes')
+    } finally { Set-SpotifyUpdateLock $cache $hold $false }
+    [IO.Directory]::Move($staging, (Join-Path $cache 'Restored'))
+    if ((Get-Content -LiteralPath (Join-Path $cache 'Restored/existing.exe')) -ne 'untouched' -or (Test-Path -LiteralPath $hold)) {
+        throw 'Unlock did not restore normal cache access.'
+    }
+    Write-Host 'Spotify staging hold denied new writes, existing writes and folder replacement. Normal sibling access and unlock passed.'
 } finally {
     $env:APPDATA = $oldAppData
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

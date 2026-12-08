@@ -1,4 +1,4 @@
-"""Attach SpotLabs and Marketplace to a private copy of an exact Spotify APT build."""
+"""Attach SpotLabs and Marketplace to a private copy of an exact official Spotify build."""
 
 import argparse
 import hashlib
@@ -131,7 +131,7 @@ def configure_client(config, policy, version, connection):
     for name in ('manifest.json', 'index.js', 'style.css'):
         shutil.copyfile(client / name, app / name)
     metadata = {'release': policy['release'], 'preview': version not in policy['linuxApproved'],
-                'platform': 'Linux x64', 'spotify': version, 'spotifyType': 'Private native APT copy',
+                'platform': 'Linux x64', 'spotify': version, 'spotifyType': 'Private vendor package',
                 'spotifySupport': 'Exact SpotLabs Linux preview' if version not in policy['linuxApproved'] else 'Approved host',
                 'approvedSpotify': ', '.join(policy['linuxApproved']), 'spicetify': policy['spicetify']}
     boot = (client / 'boot.js').read_text().replace('__BRIDGE_PORT__', str(connection['Port'])).replace('__BRIDGE_TOKEN__', connection['Token'])
@@ -156,9 +156,11 @@ def write_entry():
 
 
 def attach(args, apt, policy):
-    version = args.version or apt['installed_version']()
+    version = args.version or (policy['linuxCandidate'] if args.preview else None)
+    if version is None and Path(apt['DPKG']).is_file():
+        version = apt['installed_version']()
     if version is None or (version not in policy['linuxApproved'] and not (args.preview and version == policy['linuxCandidate'])):
-        raise RuntimeError('Select an exact approved native APT Spotify version, or explicitly enable the pinned Linux preview.')
+        raise RuntimeError('Select an exact approved vendor Spotify version, or explicitly enable the pinned Linux preview.')
     connection = settings()
     pins = read(PAYLOAD / 'dependencies.json')
     name = 'desktop-' + uuid.uuid4().hex
@@ -177,8 +179,7 @@ def attach(args, apt, policy):
             tools = Path(workspace)
             vendor = tools / 'spotify.deb'
             apt['prepare_package'](policy['linuxInstallers'], version, vendor, args.package)
-            apt['native'](apt['DEB'], '-x', vendor, tools / 'vendor')
-            shutil.move(tools / 'vendor/usr/share/spotify', slot / 'spotify')
+            shutil.move(apt['unpack_private'](vendor, tools / 'vendor'), slot / 'spotify')
             dependency(pins['spicetifyLinux'], args.spicetify, tools / 'spicetify.tar.gz')
             dependency(pins['marketplace'], args.marketplace, tools / 'marketplace.zip')
             config = slot / 'spicetify-config'

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status','Prepare','Install','Rollback','Recover')][string]$Action = 'Status',
+    [ValidateSet('Status','Prepare','Install','Rollback','Recover','Lock','Unlock')][string]$Action = 'Status',
     [string]$Version,
     [string]$Installer,
     [switch]$Consent,
@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SpotifyVersions.ps1')
+. (Join-Path $PSScriptRoot 'SpotifyUpdateLock.ps1')
 $compatibility = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../compatibility.json') -Raw | ConvertFrom-Json
 $spotify = Find-SpotifyDesktop
 $profile = [IO.Path]::GetFullPath($env:APPDATA)
@@ -16,17 +17,37 @@ $recovery = Join-Path $profile 'SpotLabs-Spotify-Recovery'
 $pending = Join-Path $recovery 'pending.json'
 $previous = Join-Path $recovery 'previous.json'
 $cache = Join-Path $env:LOCALAPPDATA 'SpotifyLocalHiFi/downloads/spotify-versions'
+$updateCache = Join-Path ([IO.Path]::GetFullPath($env:LOCALAPPDATA)) 'Spotify'
+$updateLock = Join-Path $recovery 'update-lock.json'
+$lockSupported = $spotify -and $spotify.FullName -eq (Join-Path $homePath 'Spotify.exe') -and
+    (Test-Path -LiteralPath (Join-Path $homePath 'Spotify.dll') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $updateCache 'offline.bnk') -PathType Leaf)
 
 if ($Action -eq 'Status') {
     $support = Get-SpotifyCompatibility $spotify $compatibility
     [pscustomobject]@{ Installed=$support.Installed; Type=(Get-SpotifyInstallType $spotify); Compatibility=$support.Message
         Approved=$support.Approved; Spicetify=$compatibility.spicetify; RecoveryPending=(Test-Path -LiteralPath $pending)
-        RollbackAvailable=(Test-Path -LiteralPath $previous); UpdateLock='Unavailable for signed Windows Spotify' }
+        RollbackAvailable=(Test-Path -LiteralPath $previous); UpdateLock=$(if ($lockSupported -or (Test-Path -LiteralPath $updateLock)) {
+            Get-SpotifyUpdateLockStatus $updateCache $updateLock
+        } else { 'Unavailable for this Spotify installation' }) }
     return
 }
 if ($Action -ne 'Prepare' -and !$Consent) { throw 'Spotify changes require explicit -Consent.' }
 $lock = Get-MaintenanceLock 'SpotLabsInstaller'
 try {
+    if ($Action -in 'Lock','Unlock') {
+        if ($Action -eq 'Lock') {
+            if (!$lockSupported) { throw 'The hold requires a signed per-user Spotify installation with the known staging layout.' }
+            Confirm-SpotifySignature $spotify
+            Confirm-SpotifySignature (Get-Item -LiteralPath (Join-Path $homePath 'Spotify.dll'))
+            if (Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object Path -eq $spotify.FullName) {
+                throw 'Close Spotify before applying the update hold.'
+            }
+        }
+        Set-SpotifyUpdateLock $updateCache $updateLock ($Action -eq 'Lock')
+        Get-SpotifyUpdateLockStatus $updateCache $updateLock
+        return
+    }
     if ($Action -in 'Recover','Rollback') {
         $journal = if ($Action -eq 'Recover') { $pending } else { $previous }
         Assert-MaintenancePath $journal
@@ -49,6 +70,7 @@ try {
     }
     $targetVersion = Find-SpotifyTarget $compatibility $Version -AllowPreview:$AllowPreview
     if ($Action -eq 'Install') {
+        if (Test-Path -LiteralPath $updateLock) { throw 'Release the managed Spotify update hold before replacing Spotify.' }
         if ((Get-SpotifyInstallType $spotify) -eq 'Microsoft Store') { throw 'Microsoft Store Spotify is maintained through the Store.' }
         if ($spotify) {
             if ($spotify.FullName -ne (Join-Path $homePath 'Spotify.exe')) { throw 'Managed replacement requires the default per-user Win32 Spotify installation.' }

@@ -102,6 +102,11 @@ def read_version(tag):
 
 
 def installed_spotify():
+    import runpy
+    common = runpy.run_path(str(CURRENT / 'manage-spotify.py'))
+    if common['package_system']() == 'pacman':
+        arch = runpy.run_path(str(CURRENT / 'manage-arch.py'))
+        return arch['installed_version']() or ''
     if not Path('/usr/bin/dpkg-query').is_file():
         return ''
     result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'spotify-client'],

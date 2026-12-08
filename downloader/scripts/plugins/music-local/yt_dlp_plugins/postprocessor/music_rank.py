@@ -95,6 +95,8 @@ class MusicRankPP(PostProcessor):
         candidates = rank_formats(info.get('formats') or [dict(info)], positive(info.get('duration')))
         if not candidates:
             return [], info
+        if os.environ.get('MUSIC_AUDIO_QUALITY') == 'standard':
+            candidates = [item for item in candidates if item.get('music_quality') == 'standard'] or candidates
         info['formats'] = candidates
         best = candidates[-1]
         mode = os.environ.get('MUSIC_QUALITY_MODE')

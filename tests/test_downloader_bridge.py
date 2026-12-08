@@ -259,7 +259,7 @@ media.save()
 
         artwork = f"track-cover/{entry['id']}"
         fingerprint = path.read_bytes()
-        for image in (b"invalid image", covers[0]) if extension in ("opus", "ogg") else (b"invalid image",):
+        for image in (b"invalid image",):
             try:
                 request(artwork, image, read_json=False, content_type="image/png")
                 raise AssertionError("Accepted invalid or unsupported artwork")
@@ -273,7 +273,7 @@ media.save()
             wait_track(lambda track: track["id"] == entry["id"] and track["title"] == "Edited with existing artwork")
             actual = run_media("-i", path, "-map", "0:v:disp:attached_pic", "-c:v", "copy", "-f", "image2pipe", "-")
             assert actual == covers[0] and packet_hash(path) == audio
-            continue
+            updated = wait_track(lambda track: track["id"] == entry["id"] and track["title"] == "Edited with existing artwork")
         for cover in covers:
             request(artwork, cover, read_json=False, content_type="image/png")
             updated = wait_track(lambda track: track["id"] == entry["id"] and track["picture"]
@@ -281,7 +281,7 @@ media.save()
             actual = run_media("-i", path, "-map", "0:v:disp:attached_pic", "-c:v", "copy", "-f", "image2pipe", "-")
             assert actual == cover and packet_hash(path) == audio
             assert len(updated["art"]) > 0
-    print("All eight tags preserved in five formats. Ogg covers survived tag edits. Artwork replacement passed in FLAC, MP3 and M4A.")
+    print("All eight tags and embedded artwork replacement passed in FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis.")
 
 
 if __name__ == "__main__":

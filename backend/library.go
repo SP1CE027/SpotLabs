@@ -47,6 +47,7 @@ type Track struct {
 	Picture          bool              `json:"picture"`
 	Art              string            `json:"art"`
 	Modified         int64             `json:"-"`
+	Added            int64             `json:"added,omitempty"`
 	demux            string
 	path             string
 	cover            string
@@ -307,6 +308,13 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 			}
 			stamp := info.ModTime().UnixNano()
 			track, cached := lib.cache[path]
+			added := track.Added
+			if added == 0 {
+				added = time.Now().Unix()
+				if cached {
+					added = info.ModTime().Unix()
+				}
+			}
 			if !cached || track.Modified != stamp || track.Size != info.Size() {
 				if info.Size() == 0 || time.Since(info.ModTime()) < 500*time.Millisecond {
 					retry = true
@@ -324,6 +332,7 @@ func (lib *Library) scan(ctx context.Context, watcher *fsnotify.Watcher) bool {
 				}
 			}
 			track.Folder = folder
+			track.Added = added
 			track.cover, track.Art = lib.artKey(track, filepath.Dir(path), filepath.Join(root, parts[0]))
 			cache[path] = track
 			tracks = append(tracks, track)

@@ -45,7 +45,7 @@ foreach ($folder in 'client','docs','licenses') {
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','PE.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1','Maintenance.ps1','SpotifyVersions.ps1','Manage-Spotify.ps1','Update-SpotLabs.ps1') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','PE.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1','Maintenance.ps1','SpotifyVersions.ps1','SpotifyUpdateLock.ps1','Manage-Spotify.ps1','Update-SpotLabs.ps1','DesktopMaintenance.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'

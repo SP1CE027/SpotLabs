@@ -212,6 +212,27 @@ func bridge(ctx context.Context, config Config, address, data string, library *L
 				return
 			}
 			respond(w, entries)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/desktop-maintenance":
+			if r.Header.Get("Content-Type") != "application/json" {
+				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128))
+			var action string
+			if decoder.Decode(&action) != nil || decoder.Decode(new(any)) != io.EOF {
+				http.Error(w, "invalid desktop maintenance request", http.StatusBadRequest)
+				return
+			}
+			command, err := desktopMaintenanceCommand(action)
+			if err == nil {
+				err = command.Start()
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			go func() { _ = command.Wait() }()
+			w.WriteHeader(http.StatusAccepted)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/state":
 			player.mu.Lock()
 			query := r.URL.Query()
@@ -223,6 +244,7 @@ func bridge(ctx context.Context, config Config, address, data string, library *L
 				state.Current = nil
 				state.Saved.Queue, state.Saved.Previous = nil, nil
 				state.Saved.Favorites, state.Saved.History = nil, nil
+				state.Saved.CollectionFavorites = nil
 			}
 			respond(w, state)
 			player.mu.Unlock()
@@ -299,6 +321,8 @@ func bridge(ctx context.Context, config Config, address, data string, library *L
 			respond(w, stats)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/downloads":
 			respond(w, downloads.snapshot())
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/download-destinations":
+			respond(w, library.downloadRoots())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/downloads":
 			if r.Header.Get("Content-Type") != "application/json" {
 				http.Error(w, "JSON required", http.StatusUnsupportedMediaType)
@@ -311,7 +335,11 @@ func bridge(ctx context.Context, config Config, address, data string, library *L
 				http.Error(w, "invalid downloader request", http.StatusBadRequest)
 				return
 			}
-			if err := downloads.request(ctx, request); err != nil {
+			err := library.validateDownloadDestination(request.Destination)
+			if err == nil {
+				err = downloads.request(ctx, request, library.musicRoots())
+			}
+			if err != nil {
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 				return
 			}

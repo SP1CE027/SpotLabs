@@ -38,6 +38,11 @@ func validateSmartPlaylists(entries []smartPlaylist) error {
 			if err != nil || rate < 1000 || rate > 1000000 {
 				return errors.New("enter a sample rate in Hz")
 			}
+		case "recently-added":
+			days, err := strconv.Atoi(item.Value)
+			if err != nil || days < 1 || days > 3650 {
+				return errors.New("enter a recently added window from 1 to 3650 days")
+			}
 		case "liked", "played", "lossless":
 			if item.Value != "" {
 				return errors.New("this playlist rule does not take a value")

@@ -334,7 +334,7 @@ def run_downloads(library, playlist, tasks, profile, settings, stop, log, dashbo
                 if code in ('auth', 'access', 'disk', 'cancelled', 'storage', 'placement'):
                     pause = reason
                     if code == 'disk':
-                        pause += f' Free space is {fmt_size(shutil.disk_usage(library.temp).free)}.'
+                        pause += f' Free space is {fmt_size(shutil.disk_usage(library.folder(playlist)).free)}.'
                     track['status'] = 'pending'
                 else:
                     track['status'] = 'failed'
@@ -436,7 +436,7 @@ def report(library, playlist, dashboard, log, refreshes, paused, upgrade):
 
 
 def process_playlist(library, pid, url, mode, settings, stop, queue_position=(1, 1),
-                     *, profile_resolver=choose_profile, dashboard_factory=Dashboard, event=None):
+                     *, profile_resolver=choose_profile, dashboard_factory=Dashboard, event=None, destination=None):
     log = SessionLog(pid)
     log.write(f'Session started | {mode}')
     try:
@@ -444,7 +444,7 @@ def process_playlist(library, pid, url, mode, settings, stop, queue_position=(1,
         playlist = library.playlist(pid)
         if mode in ('download', 'sync') or not playlist:
             title, entries, total = reproduce_catalog(url, profile, settings, stop, log)
-            playlist = library.plan(pid, url, title, entries, total)
+            playlist = library.plan(pid, url, title, entries, total, destination)
         tracks = [track for track in library.tracks(pid) if track.get('current') or mode == 'upgrade']
         existing, tasks = 0, []
         for track in tracks:
@@ -482,18 +482,24 @@ def process_playlist(library, pid, url, mode, settings, stop, queue_position=(1,
 
 
 def verify_library(library, stop, playlist=None):
-    good, missing, repairs = 0, 0, 0
+    good, missing, repairs, unavailable = 0, 0, 0, 0
     print('Verifying tracked audio files.')
     for playlist in (playlist,) if playlist else library.playlists():
         if stop.is_set():
             break
+        try:
+            if not library.folder(playlist).parent.is_dir():
+                raise Failure('path', 'The playlist root is unavailable.')
+        except (Failure, OSError):
+            unavailable += 1
+            continue
         for track in library.tracks(playlist['id']):
             if stop.is_set():
                 break
             if not track.get('filename'):
                 continue
-            path = library.track_path(playlist, track)
             try:
+                path = library.track_path(playlist, track)
                 if not owned_file(path, track.get('identity')):
                     raise Failure('verification', 'Tracked boundary or file identity changed.')
                 track['audio'] = inspect_audio(path, track['source'], stop) | {
@@ -504,10 +510,16 @@ def verify_library(library, stop, playlist=None):
             except Failure as error:
                 if error.code == 'cancelled':
                     break
+                if error.code == 'path':
+                    unavailable += 1
+                    continue
                 track.update(verified=False, status='failed', failure_code='verification', failure=str(error))
                 missing += not path.exists()
                 repairs += 1
                 print(f'{playlist["title"]} / {track["title"]} | Queued for repair')
             library.put_track(playlist['id'], track)
     print(f'Verified {good} | Missing {missing} | Queued for repair {repairs}')
-    return {'verified': good, 'missing': missing, 'needsRepair': repairs}
+    result = {'verified': good, 'missing': missing, 'needsRepair': repairs}
+    if unavailable:
+        result['unavailable'] = unavailable
+    return result

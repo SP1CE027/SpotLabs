@@ -105,7 +105,8 @@
       if (state.compact) {
         const saved = prior.saved;
         state.current = prior.current;
-        Object.assign(state.saved,{queue:saved.queue,previous:saved.previous,favorites:saved.favorites,history:saved.history});
+        Object.assign(state.saved,{queue:saved.queue,previous:saved.previous,favorites:saved.favorites,history:saved.history,
+          collectionFavorites:saved.collectionFavorites});
       }
       if (!status.state && state.active && (!status.local || state.playing)) {
         await command(status.local ? "pause" : "stop");
@@ -228,6 +229,8 @@
     checkRelease: (installed, preview) => request("releases?" + new URLSearchParams({installed, preview})).then(response => response.json()),
     readHealth: () => request("health").then(response => response.json()),
     readUpdateHistory: () => request("update-history").then(response => response.json()),
+    desktopMaintenance: action => request("desktop-maintenance", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(action)}).then(() => undefined),
     readMusicRoots: () => request("library-roots").then(response => response.json()),
     saveMusicRoots: roots => request("library-roots", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(roots)
@@ -243,6 +246,7 @@
       body: JSON.stringify(entries)}).then(response => response.json()),
     readListening: period => request("listening?period=" + encodeURIComponent(period)).then(response => response.json()),
     readDownloads: () => request("downloads").then(response => response.json()),
+    readDownloadDestinations: () => request("download-destinations").then(response => response.json()),
     downloadAction: action => request("downloads", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(action)
     }).then(response => response.json()),

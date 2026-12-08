@@ -55,6 +55,9 @@ if ($Action -eq 'PrepareSpotify') {
 }
 
 if ($Action -eq 'Remove') {
+    if (Test-Path -LiteralPath (Join-Path $env:APPDATA 'SpotLabs-Spotify-Recovery/update-lock.json')) {
+        & (Join-Path $PSScriptRoot 'Manage-Spotify.ps1') Unlock -Consent | Out-Null
+    }
     # Restore the original appearance selection without disturbing other preferences.
     $appearanceState = Join-Path $installed 'appearance-previous.json'
     $sp = Join-Path $runtime 'spicetify/spicetify.exe'

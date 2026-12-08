@@ -40,10 +40,13 @@ def prepare_directories():
 
 
 def saved_queue():
+    return [parse_playlist(item['url'] if isinstance(item, dict) else item) for item in queue_records()]
+
+
+def queue_records():
     if not QUEUE.is_file():
         return []
-    values = json.loads(QUEUE.read_text(encoding='utf-8'))
-    return [parse_playlist(value) for value in values]
+    return json.loads(QUEUE.read_text(encoding='utf-8'))
 
 
 def open_library():
@@ -59,21 +62,32 @@ def open_library():
 
 
 def run_queue(library, jobs, mode, settings, stop, durable=False, cancel=None,
-              queue_changed=None, **workflow_options):
+              queue_changed=None, destination=None, **workflow_options):
     unique = dict(jobs)
+    destinations = {}
     if durable:
-        unique.update({pid: url for pid, url in saved_queue() if pid not in unique})
-        write_json(QUEUE, list(unique.values()))
+        for record in queue_records():
+            pid, url = parse_playlist(record['url'] if isinstance(record, dict) else record)
+            unique.setdefault(pid, url)
+            if isinstance(record, dict):
+                destinations[pid] = record['destination']
+        if destination:
+            for pid, _ in jobs:
+                destinations[pid] = destination
+        records = [{'url': url, 'destination': destinations[pid]} if pid in destinations else url
+                   for pid, url in unique.items()]
+        write_json(QUEUE, records)
         if queue_changed:
             queue_changed()
     outcomes = []
     for index, (pid, url) in enumerate(unique.items(), 1):
         if stop.is_set():
             break
-        outcome = process_playlist(library, pid, url, mode, settings, stop, (index, len(unique)), **workflow_options)
+        outcome = process_playlist(library, pid, url, mode, settings, stop, (index, len(unique)),
+                                   destination=destinations.get(pid), **workflow_options)
         outcomes.append(outcome)
         if durable and (outcome != 'paused' and not stop.is_set() or cancel and cancel.is_set()):
-            write_json(QUEUE, list(unique.values())[index:])
+            write_json(QUEUE, records[index:])
             if queue_changed:
                 queue_changed()
         if outcome == 'paused' or stop.is_set():

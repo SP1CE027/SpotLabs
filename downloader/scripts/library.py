@@ -16,8 +16,13 @@ DEFAULTS = {
     'firefox_profile': '', 'workers': 3, 'max_workers': 4, 'fragments': 4,
     'network_retries': 5, 'fragment_retries': 10, 'cookie_batch_size': 100,
     'cookie_max_minutes': 20, 'track_timeout': 600, 'reserve_mib': 256,
-    'aria2': True, 'adaptive': True,
+    'aria2': True, 'adaptive': True, 'bandwidth_kib': 0, 'audio_quality': 'best',
+    'destination': {},
 }
+SETTING_RANGES = {'workers': (1, 8), 'max_workers': (1, 8), 'fragments': (1, 8),
+                  'network_retries': (1, 10), 'fragment_retries': (1, 20),
+                  'cookie_batch_size': (1, 100), 'cookie_max_minutes': (1, 20),
+                  'track_timeout': (90, 1800), 'reserve_mib': (64, 32768), 'bandwidth_kib': (0, 1048576)}
 SETTINGS = ROOT / 'config' / 'settings.json'
 INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 DEVICE_NAME = re.compile(r'(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:\.|$)')
@@ -31,12 +36,10 @@ def load_settings():
     saved = json.loads(SETTINGS.read_text(encoding='utf-8-sig')) if SETTINGS.is_file() else {}
     result = DEFAULTS | {key: value for key, value in saved.items()
                          if key in DEFAULTS and type(value) is type(DEFAULTS[key])}
-    ranges = {'workers': (1, 8), 'max_workers': (1, 8), 'fragments': (1, 8),
-              'network_retries': (1, 10), 'fragment_retries': (1, 20),
-              'cookie_batch_size': (1, 100), 'cookie_max_minutes': (1, 20),
-              'track_timeout': (90, 1800), 'reserve_mib': (64, 32768)}
-    for key, (minimum, maximum) in ranges.items():
+    for key, (minimum, maximum) in SETTING_RANGES.items():
         result[key] = min(maximum, max(minimum, result[key]))
+    if result['audio_quality'] not in ('best', 'standard'):
+        result['audio_quality'] = 'best'
     result['max_workers'] = max(result['workers'], result['max_workers'])
     if not SETTINGS.is_file():
         write_json(SETTINGS, result)
@@ -64,6 +67,13 @@ def safe_child(base, name):
     path = base / name
     if is_redirected(path) or path.resolve().parent != base.resolve():
         raise Failure('path', 'A redirected filesystem entry blocked a library operation.')
+    return path
+
+
+def destination_root(value):
+    path = Path(value)
+    if not path.is_absolute() or not path.is_dir() or any(is_redirected(item) for item in (path, *path.parents)):
+        raise Failure('path', 'The selected library root is unavailable or redirected.')
     return path
 
 
@@ -173,7 +183,19 @@ class Library:
             return self.db.execute("DELETE FROM download_history WHERE status = 'complete'").rowcount
 
     def folder(self, playlist):
-        return safe_child(self.saves, playlist['folder'])
+        base = destination_root(playlist['root']) if playlist.get('root') else self.saves
+        return safe_child(base, playlist['folder'])
+
+    def storage(self, playlist):
+        folder = self.folder(playlist)
+        if folder.stat().st_dev == self.temp.stat().st_dev:
+            return self.temp, self.backups
+        work = safe_child(folder.parent, '.spotlabs-download-stage')
+        work.mkdir(mode=0o700, exist_ok=True)
+        paths = [safe_child(work, name) for name in ('tracks', 'backups')]
+        for path in paths:
+            path.mkdir(mode=0o700, exist_ok=True)
+        return paths
 
     def track_path(self, playlist, track):
         return safe_child(self.folder(playlist), track['filename'])
@@ -181,7 +203,9 @@ class Library:
     def track_temp(self, pid, tid):
         if not PLAYLIST_ID.fullmatch(pid) or not TRACK_ID.fullmatch(tid):
             raise Failure('path', 'Invalid source identifier.')
-        parent = safe_child(self.temp, pid)
+        playlist = self.playlist(pid)
+        temp = self.storage(playlist)[0] if playlist else self.temp
+        parent = safe_child(temp, pid)
         parent.mkdir(exist_ok=True)
         directory = safe_child(parent, tid)
         directory.mkdir(exist_ok=True)
@@ -192,27 +216,39 @@ class Library:
             self.db.execute('INSERT OR REPLACE INTO tracks VALUES (?, ?, ?)',
                             (pid, track['id'], json.dumps(track, ensure_ascii=False)))
 
-    def plan(self, pid, url, title, entries, reported_total=None):
+    def plan(self, pid, url, title, entries, reported_total=None, destination=None):
         existing = self.playlist(pid)
         tracks, duplicates, hidden = catalog_tracks(entries)
         additional = max(0, reported_total - len(entries)) if isinstance(reported_total, int) else 0
         hidden += additional
         if existing:
             folder = existing['folder']
+            root = existing.get('root')
+            if destination and (root != destination['root'] or destination.get('folder') not in ('', folder)):
+                raise Failure('path', 'This source is tracked in another folder. Use its recorded destination to resume or update it.')
         else:
-            used = {item['folder'].casefold() for item in self.playlists()}
-            used.update(path.name.casefold() for path in self.saves.iterdir())
-            folder = part_name(title, 76)
-            if folder.casefold() in used:
-                folder = part_name(title, 76, f' [{pid[:24]}]')
-            if folder.casefold() in used:
-                counter = 2
-                while part_name(title, 76, f' [{pid[:24]}-{counter}]').casefold() in used:
+            root = destination['root'] if destination else None
+            base = destination_root(root) if root else self.saves
+            folder = destination.get('folder') if destination else None
+            if folder:
+                target = safe_child(base, folder)
+                if destination['mode'] == 'existing' and not target.is_dir():
+                    raise Failure('path', 'The selected playlist folder is unavailable.')
+                if destination['mode'] == 'new' and target.exists():
+                    raise Failure('path', 'A directory already uses the new playlist name. Select it as an existing playlist.')
+            else:
+                used = {path.name.casefold() for path in base.iterdir()}
+                folder = part_name(title, 76)
+                counter = 1
+                while folder.casefold() in used:
+                    suffix = f' [{pid[:24]}]' if counter == 1 else f' [{pid[:24]}-{counter}]'
+                    folder = part_name(title, 76, suffix)
                     counter += 1
-                folder = part_name(title, 76, f' [{pid[:24]}-{counter}]')
         playlist = {'id': pid, 'url': url, 'title': title, 'folder': folder,
                     'total': len(entries) + additional,
                     'duplicate': duplicates, 'hidden': hidden, 'updated': timestamp()}
+        if root:
+            playlist['root'] = root
         stored = {track['id']: track for track in self.tracks(pid)}
         for tid, track in stored.items():
             track['current'] = tid in tracks
@@ -283,7 +319,7 @@ class Library:
         updated = record['updated']
         target = self.track_path(playlist, updated)
         staged = safe_child(self.track_temp(pid, tid), record['staged'])
-        backup = safe_child(self.backups, record['backup'])
+        backup = safe_child(self.storage(playlist)[1], record['backup'])
         before = record.get('previous')
         previous = safe_child(self.folder(playlist), before) if before else None
         if file_identity(target) != updated['identity']:
@@ -332,11 +368,10 @@ class Library:
 
     def cleanup(self, pid, tid):
         directory = self.track_temp(pid, tid)
-        if directory.resolve().parent.parent == self.temp.resolve():
-            try:
-                shutil.rmtree(directory)
-            except OSError:
-                pass
+        try:
+            shutil.rmtree(directory)
+        except OSError:
+            pass
 
 
 QUALITY_FIELDS = (

@@ -13,7 +13,7 @@ import time
 from dependencies import (LAST_UPDATE, ROOT, WINDOWS, available_updates, ensure_dependencies, installed_versions,
                           library_lock, rollback_dependency_update, tool, write_json)
 from engine import Failure, catalog, firefox_profiles, label, parse_playlist, read_cookie_status
-from library import SETTINGS, load_settings
+from library import DEFAULTS, SETTING_RANGES, SETTINGS, destination_root, load_settings, safe_child, units
 from migration import import_tracking
 from music import QUEUE, SAVES, open_library, open_local, prepare_directories, repair_artwork, run_queue, saved_queue
 from workflow import Dashboard, verify_library
@@ -91,6 +91,31 @@ def selected_playlist(library, request):
     return None
 
 
+def verify_destination(value):
+    if value is None or value == {} or value == {'root': '', 'mode': '', 'folder': ''}:
+        return None
+    if (not isinstance(value, dict) or set(value) != {'root', 'mode', 'folder'}
+            or any(not isinstance(item, str) for item in value.values())
+            or value['mode'] not in ('root', 'existing', 'new')):
+        raise Failure('input', 'Invalid download destination.')
+    root = value['root']
+    allowed = json.loads(os.environ.get('SPOTLABS_DOWNLOADER_ROOTS', 'null'))
+    if allowed is not None and root not in allowed:
+        raise Failure('path', 'Choose a configured SpotLabs library folder.')
+    base = destination_root(root)
+    folder = value['folder']
+    if value['mode'] == 'root':
+        if folder:
+            raise Failure('input', 'Choose a folder mode before supplying a playlist folder.')
+    else:
+        if folder.casefold() in ('.spotlabs-download-stage', '.spotlabs-metadata') or units(folder) > 100:
+            raise Failure('path', 'Choose a short playlist name outside SpotLabs service folders.')
+        child = safe_child(base, folder)
+        if value['mode'] == 'existing' and not child.is_dir():
+            raise Failure('path', 'The selected playlist folder is unavailable.')
+    return value
+
+
 def run_operation(library, request, stop, cancel):
     action = request['action']
     settings = load_settings()
@@ -111,25 +136,36 @@ def run_operation(library, request, stop, cancel):
         return {'tools': installed, 'availableUpdates': updates, 'freeBytes': shutil.disk_usage(SAVES).free,
                 'canRollback': LAST_UPDATE.is_file()}
     if action == 'settings':
-        return {key: settings[key] for key in ('workers', 'max_workers', 'fragments', 'reserve_mib', 'adaptive')}
+        return {key: settings[key] for key in DEFAULTS if key != 'firefox_profile'}
     if action == 'save-settings':
-        limits = {'workers': (1, 8), 'max_workers': (1, 8), 'fragments': (1, 8), 'reserve_mib': (64, 32768)}
         changes = request.get('settings', {})
-        if not isinstance(changes, dict) or changes.keys() - (limits.keys() | {'adaptive'}):
+        editable = SETTING_RANGES.keys() | {'adaptive', 'aria2', 'audio_quality'}
+        if not isinstance(changes, dict) or changes.keys() - editable:
             raise Failure('input', 'Invalid downloader settings.')
         for key, value in changes.items():
-            if key == 'adaptive':
+            if key in ('adaptive', 'aria2'):
                 valid = type(value) is bool
+            elif key == 'audio_quality':
+                valid = value in ('best', 'standard')
             else:
-                low, high = limits[key]
+                low, high = SETTING_RANGES[key]
                 valid = type(value) is int and low <= value <= high
             if not valid:
                 raise Failure('input', f'Invalid {key} setting.')
             settings[key] = value
         if settings['max_workers'] < settings['workers']:
             raise Failure('input', 'Maximum workers must be at least the initial worker count.')
+        if 'destination' in request and request['destination'] is not None:
+            destination = verify_destination(request['destination'])
+            if destination and destination['mode'] == 'new':
+                raise Failure('input', 'Choose a reusable library root or existing playlist as the default.')
+            settings['destination'] = destination or {}
         write_json(SETTINGS, settings)
         return {'saved': True}
+    if action == 'reset-profile':
+        settings['firefox_profile'] = ''
+        write_json(SETTINGS, settings)
+        return {'reset': True}
     if action == 'update':
         if not WINDOWS:
             raise Failure('dependency', 'Update these dependencies using your system package manager.')
@@ -203,9 +239,14 @@ def run_operation(library, request, stop, cancel):
                 if not chosen or chosen == item['id']]
     if not jobs:
         raise Failure('input', 'There is no playlist selected for this operation.')
+    destination = None
+    if action == 'download':
+        destination = verify_destination(request.get('destination', settings['destination']))
+        if destination and destination['mode'] == 'new' and len(jobs) > 1:
+            raise Failure('input', 'Use a library root or existing playlist for a batch of source playlists.')
     outcomes = run_queue(library, jobs, action, settings, stop, durable=durable,
                          profile_resolver=use_profile, dashboard_factory=EventDashboard, event=emit, cancel=cancel,
-                         queue_changed=lambda: emit('queue', queue_state(library)))
+                         destination=destination, queue_changed=lambda: emit('queue', queue_state(library)))
     return library_state(library) | {'outcomes': outcomes, 'paused': stop.is_set(), 'cancelled': cancel.is_set()}
 
 
@@ -240,7 +281,7 @@ def main():
         line, waiting = read_request()
         request = json.loads(line)
         if (not isinstance(request, dict) or not isinstance(request.get('action'), str)
-                or request.keys() - {'action', 'urls', 'playlist', 'profile', 'browserConsent', 'settings', 'sourceDatabase'}):
+                or request.keys() - {'action', 'urls', 'playlist', 'profile', 'browserConsent', 'settings', 'sourceDatabase', 'destination'}):
             raise Failure('input', 'Invalid downloader request.')
         if (request.get('profile') is not None and not isinstance(request['profile'], str)
                 or request.get('playlist') is not None and not isinstance(request['playlist'], str)

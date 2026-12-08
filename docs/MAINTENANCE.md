@@ -9,6 +9,8 @@ Run these commands from a v26.12.8 ZIP extraction or `%LOCALAPPDATA%\SpotLabs` w
 ```powershell
 ./packaging/Manage-Spotify.ps1 Status
 ./packaging/Manage-Spotify.ps1 Prepare -Version 1.3.12.2781 -AllowPreview
+./packaging/Manage-Spotify.ps1 Lock -Consent
+./packaging/Manage-Spotify.ps1 Unlock -Consent
 ./packaging/Manage-Spotify.ps1 Install -Version 1.3.11.2657 -Installer 'C:\path\SpotifySetup.exe' -Consent
 ./packaging/Manage-Spotify.ps1 Rollback -Consent
 ./packaging/Manage-Spotify.ps1 Recover -Consent
@@ -16,7 +18,11 @@ Run these commands from a v26.12.8 ZIP extraction or `%LOCALAPPDATA%\SpotLabs` w
 
 `Prepare` verifies the installer without running it. A retained installer must declare the exact requested product version and have a valid Spotify AB Authenticode signature. The manager also checks Windows x64 and verifies the real installed executable and resources after replacement. For supported per-user installations it keeps a prior snapshot and restores the Spotify user settings. Recovery records are in `%APPDATA%\SpotLabs-Spotify-Recovery`. The vendor download currently pinned for Windows is the `1.3.12.2781` preview bootstrapper. The older `1.3.11.2657` requires a compatible, genuine retained installer. Repair SpotLabs after changing Spotify versions.
 
-Windows package locking is unavailable for this Authenticode-verified integration. Spicetify's Windows mechanism alters the Spotify executable, which would invalidate that verification. On a native Debian or Ubuntu installation, `manage-spotify.py status`, `lock --consent` and `unlock --consent` report and change the package-specific hold. Holding Spotify delays its security updates. APT updates to other packages remain enabled. A user or administrator's hold is reported independently of a hold created by SpotLabs. The Spotify manager also supports exact approved native APT versions via `install`, `rollback` and `recover`; v26.12.8 currently has only a Linux desktop preview. [Debian apt-mark manual](https://manpages.debian.org/unstable/apt/apt-mark.8.en.html) · [Spicetify Windows lock implementation](https://github.com/spicetify/cli/blob/v2.46.7/src/cmd/block-updates.go)
+The Windows hold applies to signed, per-user Spotify installations with `Spotify.dll` and the standard `%LOCALAPPDATA%\Spotify` staging layout. It restricts writes and replacement under `Update` and preserves the signed client. SpotLabs tracks its own permissions for unlock and removal. Release the hold before using a legitimate replacement installer. Package locks delay Spotify updates. Microsoft Store Spotify uses its own update policy. [Spicetify staging approach](https://github.com/spicetify/cli/releases/tag/v3.0.0-beta.14)
+
+On Debian and Ubuntu, `manage-spotify.py status`, `lock --consent` and `unlock --consent` report and change the package-specific hold. On Arch and CachyOS, `manage-arch.py status` shows the package version and any administrator-managed `IgnorePkg` rule. `install`, `rollback` and `recover` use pacman with a pinned local package, detached signature and a retained rollback package. No genuine native Arch Spotify release has been added to the approved list yet. The private vendor preview can be attached independently. [Debian apt-mark manual](https://manpages.debian.org/unstable/apt/apt-mark.8.en.html) · [Arch pacman.conf manual](https://man.archlinux.org/man/core/pacman/pacman.conf.5.en)
+
+The **Updates** and **Maintenance** panels open the corresponding maintenance commands in a native terminal. Confirm changes there after closing Spotify and finishing or pausing downloads. Linux backend repair, recovery, and cache reset also require the optional user service to be stopped if it is active.
 
 ## Signed SpotLabs updates
 
