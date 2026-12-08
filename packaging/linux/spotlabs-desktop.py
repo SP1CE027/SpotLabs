@@ -1,0 +1,282 @@
+"""Attach SpotLabs and Marketplace to a private copy of an exact Spotify APT build."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+
+
+PAYLOAD = Path(__file__).resolve().parent
+
+
+def xdg(name, fallback):
+    path = Path(os.getenv(name, ''))
+    return path if path.is_absolute() else Path.home() / fallback
+
+
+DATA = xdg('XDG_DATA_HOME', '.local/share')
+APP = DATA / 'spotlabs'
+DESKTOP = APP / 'spotify-desktop'
+STATE = xdg('XDG_STATE_HOME', '.local/state') / 'spotlabs'
+ENTRY = DATA / 'applications/spotlabs.desktop'
+PROFILE = DESKTOP / 'profile'
+MARKER = '# Managed by SpotLabs\n'
+SLOT = re.compile(r'desktop-[a-f0-9]{32}\Z')
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def run(*command, **kwargs):
+    return subprocess.run(command, check=True, timeout=180, **kwargs)
+
+
+class GithubRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urllib.parse.urlsplit(newurl)
+        if (url.scheme != 'https' or url.netloc not in
+                ('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')):
+            raise RuntimeError('A dependency download redirected outside GitHub’s release hosts.')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def dependency(pin, local, destination):
+    if local:
+        if local.is_symlink() or not local.is_file():
+            raise RuntimeError('Supply an ordinary dependency archive.')
+        source = local.open('rb')
+    else:
+        url = pin['url']
+        if not url.startswith(('https://github.com/spicetify/cli/releases/download/',
+                               'https://github.com/spicetify/marketplace/releases/download/')):
+            raise RuntimeError('Invalid Spicetify dependency origin.')
+        source = urllib.request.build_opener(GithubRedirect()).open(url, timeout=30)
+    digest = hashlib.sha256()
+    size = 0
+    with source, destination.open('xb') as output:
+        while block := source.read(1024 * 1024):
+            size += len(block)
+            if size > 50 * 1024**2:
+                raise RuntimeError('The Spicetify archive exceeds 50 MiB.')
+            digest.update(block)
+            output.write(block)
+    if digest.hexdigest() != pin['sha256']:
+        raise RuntimeError('The Spicetify archive did not match the pinned SHA-256 digest.')
+
+
+def install_addons(slot, tools, config):
+    binary = slot / 'spicetify'
+    with tarfile.open(tools / 'spicetify.tar.gz', 'r:gz') as archive:
+        extracted = 0
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if '..' in path.parts or not member.isfile() or (path.parts != ('spicetify',) and path.parts[:1] != ('jsHelper',)):
+                continue
+            extracted += member.size
+            if extracted > 50 * 1024**2:
+                raise RuntimeError('The Spicetify tools exceed 50 MiB.')
+            target = slot.joinpath(*path.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open('xb') as output:
+                shutil.copyfileobj(source, output)
+        if not binary.is_file():
+            raise RuntimeError('The pinned archive does not contain the Linux Spicetify CLI.')
+    binary.chmod(0o700)
+    market = config / 'CustomApps/marketplace'
+    with zipfile.ZipFile(tools / 'marketplace.zip') as archive:
+        if sum(item.file_size for item in archive.infolist()) > 50 * 1024**2:
+            raise RuntimeError('Marketplace contents exceed 50 MiB.')
+        for item in archive.infolist():
+            path = PurePosixPath(item.filename)
+            if '..' in path.parts or path.parts[:1] != ('marketplace-dist',) or item.is_dir() or len(path.parts) < 2:
+                continue
+            target = market.joinpath(*path.parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(item) as source, target.open('xb') as output:
+                shutil.copyfileobj(source, output)
+    if not (market / 'manifest.json').is_file():
+        raise RuntimeError('The pinned Marketplace custom app is missing.')
+    return binary
+
+
+def settings():
+    path = STATE / 'config.json'
+    if path.is_symlink():
+        raise RuntimeError('The SpotLabs backend settings were redirected.')
+    value = read(path)
+    if not isinstance(value['Port'], int) or not 1024 <= value['Port'] <= 65535 or not re.fullmatch(r'[a-fA-F0-9]{64}', value['Token']):
+        raise RuntimeError('Start the SpotLabs backend once to initialize its local connection.')
+    return value
+
+
+def configure_client(config, policy, version, connection):
+    client = PAYLOAD / 'client'
+    app = config / 'CustomApps/local-hifi'
+    app.mkdir(parents=True)
+    for name in ('manifest.json', 'index.js', 'style.css'):
+        shutil.copyfile(client / name, app / name)
+    metadata = {'release': policy['release'], 'preview': version not in policy['linuxApproved'],
+                'platform': 'Linux x64', 'spotify': version, 'spotifyType': 'Private native APT copy',
+                'spotifySupport': 'Exact SpotLabs Linux preview' if version not in policy['linuxApproved'] else 'Approved host',
+                'approvedSpotify': ', '.join(policy['linuxApproved']), 'spicetify': policy['spicetify']}
+    boot = (client / 'boot.js').read_text().replace('__BRIDGE_PORT__', str(connection['Port'])).replace('__BRIDGE_TOKEN__', connection['Token'])
+    shell = (client / 'shell.js').read_text().replace('"__STARRY_NIGHT_LAYOUT__"', json.dumps((client / 'starry-night.css').read_text()))
+    (app / 'boot.js').write_text(boot.replace('/* SpotLabs installation metadata */ null', json.dumps(metadata)) + '\n' + shell)
+
+
+def write_entry():
+    if ENTRY.is_symlink() or ENTRY.exists() and not ENTRY.read_text().endswith(MARKER):
+        raise RuntimeError('Another application already owns the SpotLabs desktop entry.')
+    launcher = str(APP / 'current/spotlabs-desktop.py')
+    if any(char in launcher for char in '\\"$`%\n\r'):
+        raise RuntimeError('The SpotLabs desktop entry needs a regular XDG data path.')
+    ENTRY.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.spotlabs-entry-', dir=ENTRY.parent) as folder:
+        pending = Path(folder) / 'spotlabs.desktop'
+        pending.write_text('[Desktop Entry]\nType=Application\nName=SpotLabs\n'
+                           f'Exec=/usr/bin/python3 -I -B "{launcher}" launch\n'
+                           'Icon=multimedia-player\nCategories=AudioVideo;Audio;Player;\nTerminal=false\n' + MARKER)
+        pending.chmod(0o644)
+        pending.replace(ENTRY)
+
+
+def attach(args, apt, policy):
+    version = args.version or apt['installed_version']()
+    if version is None or (version not in policy['linuxApproved'] and not (args.preview and version == policy['linuxCandidate'])):
+        raise RuntimeError('Select an exact approved native APT Spotify version, or explicitly enable the pinned Linux preview.')
+    connection = settings()
+    pins = read(PAYLOAD / 'dependencies.json')
+    name = 'desktop-' + uuid.uuid4().hex
+    slot = DESKTOP / name
+    prefs = PROFILE / 'config/spotify/prefs'
+    if PROFILE.is_symlink() or prefs.parent.is_symlink() or prefs.parent.parent.is_symlink():
+        raise RuntimeError('The SpotLabs Spotify profile was redirected.')
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    if prefs.is_symlink():
+        raise RuntimeError('The SpotLabs Spotify profile was redirected.')
+    if not prefs.exists():
+        prefs.write_text('app.last-launched-version=' + json.dumps(version.split(':', 1)[-1]) + '\n')
+    slot.mkdir()
+    try:
+        with tempfile.TemporaryDirectory(prefix='.desktop-setup-', dir=DESKTOP) as workspace:
+            tools = Path(workspace)
+            vendor = tools / 'spotify.deb'
+            apt['prepare_package'](policy['linuxInstallers'], version, vendor, args.package)
+            apt['native'](apt['DEB'], '-x', vendor, tools / 'vendor')
+            shutil.move(tools / 'vendor/usr/share/spotify', slot / 'spotify')
+            dependency(pins['spicetifyLinux'], args.spicetify, tools / 'spicetify.tar.gz')
+            dependency(pins['marketplace'], args.marketplace, tools / 'marketplace.zip')
+            config = slot / 'spicetify-config'
+            binary = install_addons(slot, tools, config)
+            configure_client(config, policy, version, connection)
+            env = dict(os.environ, SPICETIFY_CONFIG=str(config), XDG_CONFIG_HOME=str(PROFILE / 'config'))
+            log = STATE / 'spotify-desktop-setup.log'
+            if log.is_symlink():
+                raise RuntimeError('The SpotLabs desktop diagnostics were redirected.')
+            with log.open('w') as output:
+                options = dict(env=env, stdout=output, stderr=subprocess.STDOUT)
+                run(binary, 'config', 'spotify_path', slot / 'spotify', 'prefs_path', prefs, 'check_spicetify_update', '0',
+                    'home_config', '0', 'experimental_features', '0', **options)
+                for app in ('local-hifi', 'marketplace'):
+                    run(binary, 'config', 'custom_apps', app, **options)
+                run(binary, '-n', 'backup', 'apply', **options)
+            for app in ('local-hifi', 'marketplace'):
+                if not (slot / f'spotify/Apps/xpui/spicetify-routes-{app}.js').is_file():
+                    raise RuntimeError(f'Spicetify did not register {app}.')
+            (slot / 'integration.json').write_text(json.dumps({'release': policy['release'], 'spotify': version, 'port': connection['Port']}))
+            write_entry()
+            link = tools / 'current'
+            link.symlink_to(name, target_is_directory=True)
+            link.replace(DESKTOP / 'current')
+    except BaseException:
+        shutil.rmtree(slot)
+        raise
+    print(f'SpotLabs and Marketplace were attached to private Spotify {version}. Open SpotLabs from the desktop menu.')
+
+
+def launch(policy):
+    current = DESKTOP / 'current'
+    if not current.is_symlink() or not SLOT.fullmatch(str(current.readlink())):
+        raise RuntimeError('Attach a compatible private Spotify desktop first.')
+    metadata = read(current / 'integration.json')
+    value = settings()
+    if metadata['release'] != policy['release'] or metadata['port'] != value['Port']:
+        raise RuntimeError('Reattach SpotLabs to refresh the desktop integration after this update.')
+    executable = current / 'spotify/spotify'
+    if not executable.is_file():
+        raise RuntimeError('The private Spotify desktop needs repair.')
+    env = dict(os.environ, XDG_CONFIG_HOME=str(PROFILE / 'config'), XDG_DATA_HOME=str(PROFILE / 'data'),
+               XDG_CACHE_HOME=str(PROFILE / 'cache'))
+    backend = subprocess.Popen([APP / 'run-backend.sh'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        endpoint = f"http://127.0.0.1:{value['Port']}/v1/health"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        request = urllib.request.Request(endpoint, headers={'Authorization': 'Bearer ' + value['Token'],
+                                                            'Origin': 'https://xpui.app.spotify.com'})
+        for _ in range(40):
+            try:
+                with opener.open(request, timeout=1) as response:
+                    if json.load(response).get('audio') == 'ready':
+                        break
+            except (OSError, ValueError):
+                time.sleep(0.25)
+        else:
+            raise RuntimeError('The SpotLabs audio backend did not become ready.')
+        subprocess.run([executable], cwd=executable.parent, env=env, check=True)
+    finally:
+        if backend.poll() is None:
+            backend.terminate()
+            backend.wait(timeout=10)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('attach', 'launch', 'detach'))
+    parser.add_argument('--consent', action='store_true')
+    parser.add_argument('--preview', action='store_true')
+    parser.add_argument('--version')
+    for name in ('package', 'spicetify', 'marketplace'):
+        parser.add_argument('--' + name, type=Path)
+    args = parser.parse_args()
+    if os.geteuid() == 0 or (args.action != 'launch' and not args.consent):
+        parser.error('Run as your desktop user and supply --consent to attach or detach.')
+    try:
+        if APP.is_symlink() or DESKTOP.is_symlink():
+            raise RuntimeError('The SpotLabs desktop directory was redirected.')
+        policy = read(PAYLOAD / 'compatibility.json')
+        if args.action == 'launch':
+            launch(policy)
+        else:
+            updater = runpy.run_path(str(PAYLOAD / 'update-spotlabs.py'))
+            with updater['lock']('spotify-desktop.lock'):
+                if args.action == 'attach':
+                    DESKTOP.mkdir(parents=True, exist_ok=True)
+                    attach(args, runpy.run_path(str(PAYLOAD / 'manage-spotify.py')), policy)
+                else:
+                    if not ENTRY.is_symlink() and ENTRY.is_file() and ENTRY.read_text().endswith(MARKER):
+                        ENTRY.unlink()
+                    current = DESKTOP / 'current'
+                    if current.is_symlink() and SLOT.fullmatch(str(current.readlink())):
+                        current.unlink()
+                    print('SpotLabs desktop entry removed. The separate Spotify profile and media were retained.')
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f'{error}\n')
+
+
+if __name__ == '__main__':
+    main()

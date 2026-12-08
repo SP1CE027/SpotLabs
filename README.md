@@ -2,7 +2,7 @@
 
 # SpotLabs
 
-The v26.12.8 consolidation is in development. It includes Spicetify Marketplace setup, Downloads, multiple library folders, listening statistics, smart playlists, and basic metadata editing. Check the [feature register](docs/FEATURES.md) and [verification ledger](docs/FEATURE-VERIFICATION.md) for current test coverage. The public download below is the historical v1 prerelease.
+The v26.12.8 local acceptance build includes Spicetify Marketplace setup, Downloads, multiple library folders, listening statistics, smart playlists and metadata editing. It also includes managed Spotify version checks and recovery, signed SpotLabs update tools and an experimental private Linux Spotify desktop. The public download below is the historical v1 prerelease. [Feature register](docs/FEATURES.md) · [Verification ledger](docs/FEATURE-VERIFICATION.md) · [Manual acceptance](docs/MANUAL-ACCEPTANCE.md)
 
 SpotLabs adds a native local music library to Spotify Desktop for Windows. Use the note in Spotify's top bar to switch between your library and Spotify's catalogue. Local playback uses libmpv and WASAPI.
 
@@ -51,6 +51,6 @@ Quick access also contains **All Songs**, **Recently played**, and **Liked Songs
 
 The historical v1 package accepts signed Win32 Spotify 1.3.10.2586 and 1.3.11.2657. The current Windows preview offers an explicit opt-in for 1.3.12.2781. Check the [compatibility manifest](compatibility.json) for the current approval state. On an unsupported update the launcher opens Spotify without applying a new patch.
 
-Rerun setup for repair or to change the library folder. If setup fails, open the logs under %LOCALAPPDATA%\SpotifyLocalHiFi. Remove **SpotLabs** in Windows Installed Apps to roll back the integration. [Build and recovery instructions](docs/BUILD.md)
+Rerun setup for repair or to change the library folder. If setup fails, open the logs under %LOCALAPPDATA%\SpotifyLocalHiFi. Remove **SpotLabs** in Windows Installed Apps to roll back the integration. [Build guide](docs/BUILD.md) · [Maintenance and recovery](docs/MAINTENANCE.md) · [Linux guide](docs/LINUX.md)
 
 SpotLabs is an unofficial integration. The original project source has no general public license. [Third-party notices](THIRD-PARTY.md)

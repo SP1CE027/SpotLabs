@@ -1,6 +1,7 @@
 {
   "go": {"url":"https://go.dev/dl/go1.27.4.windows-amd64.zip","sha256":"178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e"},
   "spicetify": {"url":"https://github.com/spicetify/cli/releases/download/v2.46.7/spicetify-2.46.7-windows-x64.zip","sha256":"c5a723d31eae529ba13f6922a7a027124238c7f3da7edd182a73eab03c447e9e"},
+  "spicetifyLinux": {"url":"https://github.com/spicetify/cli/releases/download/v2.46.7/spicetify-2.46.7-linux-amd64.tar.gz","sha256":"be73b8c82c445f0d5425ef6044d5d46330fb7a3413d81031225c71bba55bb3e2"},
   "marketplace": {"url":"https://github.com/spicetify/marketplace/releases/download/v1.0.12/marketplace.zip","sha256":"43c8ccff189636cf2a8e8b5ca77e87487d22599ff8dc53b692170f92cbbb4e16"},
   "marketplacePalette": {"url":"https://raw.githubusercontent.com/spicetify/marketplace/f95ad8b763a793383be696b016b8f664c4af0008/resources/color.ini","sha256":"802c83f4f822eb254f60ef34ea8c53ea9d97889b9e886ac532e42953b9548fb2"},
   "mpv": {"url":"https://github.com/zhongfly/mpv-winbuild/releases/download/2026-11-26-1eab28e7b5/mpv-dev-lgpl-x86_64-20261126-git-1eab28e7b5.7z","sha256":"11a3542196c377fc2e8a1e9aa86acfd3b82ed2b738d057c238bd93e39d4847e9"},

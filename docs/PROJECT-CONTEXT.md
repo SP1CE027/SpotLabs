@@ -76,3 +76,6 @@ Use [the build guide](BUILD.md) for the startup and native audio suites and [the
 6. Publish the exact approved artifacts on the existing repository without moving historical tags. Download the assets without authentication, compare their hashes and record the real public URLs.
 
 Address critical regressions, service incompatibilities and serious security issues as they arise. Preserve user data and normal Spotify behavior when an approved replacement package is unavailable. Include unfinished work and the evidence behind it in the next checkpoint.
+## v26.12.8 local acceptance additions
+
+Windows version management and signed SpotLabs update staging are packaged as maintenance tools. Windows uses a per-user installation mutex and a directory snapshot for Spotify replacement. Linux uses per-user XDG release slots, a reversible native APT hold, and a separately attached signed-package Spotify desktop with a private profile. The native backend validates an Ed25519 release manifest and the selected artifact's exact size and SHA-256 before either platform applies it. Playback state and downloader files remain outside the Linux release slots. See the [maintenance guide](MAINTENANCE.md), [verification ledger](FEATURE-VERIFICATION.md) and [manual acceptance](MANUAL-ACCEPTANCE.md).

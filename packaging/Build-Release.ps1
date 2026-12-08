@@ -1,7 +1,9 @@
 param(
     [string]$Cache = (Join-Path $env:LOCALAPPDATA 'SpotLabs/build-cache'),
     [string]$Output = (Join-Path $PSScriptRoot '../dist'),
-    [string]$Compiler
+    [string]$Compiler,
+    [string]$UpdatePublicKey,
+    [switch]$LocalAcceptance
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -9,7 +11,7 @@ $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.jso
 $release = $compatibility.release
 if ($release -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Invalid package version.' }
 $windowsVersion = "$($Matches[1]).0"
-$artifactVersion = if ($compatibility.releaseVerified -eq $true) { $release } else { "$release-preview" }
+$artifactVersion = if ($compatibility.releaseVerified -eq $true -or $LocalAcceptance) { $release } else { "$release-preview" }
 $Output = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $Cache = (New-Item -ItemType Directory -Force -Path $Cache).FullName
 if (!$Compiler) {
@@ -33,12 +35,17 @@ foreach ($file in 'Manage.ps1','README.md','THIRD-PARTY.md','dependencies.json',
 $commit = git -C $project rev-parse --verify HEAD
 if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'The package must identify its source revision.' }
 @{sourceRevision=$commit} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $payload 'build-info.json') -Encoding ascii
+if ($UpdatePublicKey) {
+    $key = (Get-Content -LiteralPath $UpdatePublicKey -Raw).Trim()
+    if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Expected a base64 Ed25519 public key.' }
+    $key | Set-Content -LiteralPath (Join-Path $payload 'update-trust.pub') -Encoding ascii
+}
 foreach ($folder in 'client','docs','licenses') {
     Copy-Item -LiteralPath (Join-Path $project $folder) -Destination $payload -Recurse
 }
 $null = New-Item -ItemType Directory -Path (Join-Path $payload 'assets')
 Get-ChildItem -LiteralPath (Join-Path $project 'assets') -File | Copy-Item -Destination (Join-Path $payload 'assets')
-foreach ($file in 'Dependencies.ps1','Host.ps1','PE.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1') {
+foreach ($file in 'Dependencies.ps1','Host.ps1','PE.ps1','Runtime.ps1','Install-SpotLabs.ps1','Start-SpotLabs.vbs','appearance.json','Downloader.ps1','downloader-windows.json','Marketplace.ps1','Preview.ps1','Update-Downloader.ps1','Maintenance.ps1','SpotifyVersions.ps1','Manage-Spotify.ps1','Update-SpotLabs.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $payload 'packaging')
 }
 $downloaderSource = Join-Path $project 'downloader'
@@ -74,6 +81,7 @@ $artifacts = foreach ($name in "SpotLabs-$artifactVersion.exe","SpotLabs-$artifa
 $manifest = [ordered]@{
     product='SpotLabs'; version=$release; artifactVersion=$artifactVersion; windowsVersion=$windowsVersion
     architecture='windows-x64'; sourceRevision=$commit
+    channel=$(if ($compatibility.releaseVerified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'preview' })
     sourceDirty=[bool](git -C $project status --porcelain); signing='unsigned'; releaseVerified=$compatibility.releaseVerified
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     supportedSpotify=$compatibility.supportedSpotify; compiler=$compilerVersion

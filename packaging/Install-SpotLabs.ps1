@@ -1,9 +1,11 @@
 param(
-    [ValidateSet('Install','Remove','Launch','Check')][string]$Action = 'Install',
+    [ValidateSet('Install','Remove','Launch','Check','PrepareSpotify')][string]$Action = 'Install',
     [string]$MusicRoot,
     [string]$DownloadRoot,
     [switch]$NoStartup,
     [string]$PreviewSpotifyVersion,
+    [string]$SpotifyInstaller,
+    [switch]$ConfirmSpotifyChange,
     [ValidateSet('Preserve','StarryNight','Original','Marketplace')][string]$Appearance = 'Preserve',
     [string]$Result
 )
@@ -40,6 +42,15 @@ if ($Action -eq 'Check') {
         if ($support.State -eq 'preview-available') { exit 2 }
         if ($support.Supported) { exit 0 }
         exit 1
+    } catch { Set-Result $_.Exception.Message; exit 1 }
+}
+
+if ($Action -eq 'PrepareSpotify') {
+    try {
+        if (!$ConfirmSpotifyChange) { throw 'An explicit confirmation is required before changing Spotify.' }
+        & (Join-Path $PSScriptRoot 'Manage-Spotify.ps1') -Action Install -Installer $SpotifyInstaller -Consent
+        Set-Result 'Compatible genuine Spotify is ready. Confirm the system check to continue setup.'
+        exit 0
     } catch { Set-Result $_.Exception.Message; exit 1 }
 }
 

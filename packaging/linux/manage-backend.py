@@ -102,10 +102,16 @@ def install_python():
 
 def release_files():
     scripts = PAYLOAD / 'downloader/scripts'
-    return {
+    files = {
         Path('spotlabs-backend'): PAYLOAD / 'bin/spotlabs-backend',
+        **{Path(name): PAYLOAD / name for name in
+           ('compatibility.json', 'dependencies.json', 'manage-spotify.py', 'spotlabs-desktop.py', 'update-spotlabs.py')},
+        **{path.relative_to(PAYLOAD): path for path in (PAYLOAD / 'client').iterdir() if path.is_file()},
         **{path.relative_to(PAYLOAD): path for path in scripts.rglob('*.py')},
     }
+    if (PAYLOAD / 'update-trust.pub').is_file():
+        files[Path('update-trust.pub')] = PAYLOAD / 'update-trust.pub'
+    return files
 
 
 def read_release(files):
@@ -207,7 +213,7 @@ def install(music, downloads):
         if active and active != release:
             set_link('previous', active)
         set_link('current', release)
-        if active and active != release and previous and previous != release:
+        if active and active != release and previous and previous != release and not (STATE / 'update-pending.json').exists():
             remove_slot(previous)
         print(f'Backend installed at {launcher}.')
 
@@ -266,8 +272,14 @@ def disable_service():
 
 
 def remove():
+    if (STATE / 'spotify-apt-hold.json').is_file():
+        subprocess.run([sys.executable, '-I', '-B', str(PAYLOAD / 'manage-spotify.py'),
+                        'unlock', '--consent'], check=True)
     disable_service()
     with backend_stopped():
+        if (APP / 'spotify-desktop/current').is_symlink():
+            subprocess.run([sys.executable, '-I', '-B', str(PAYLOAD / 'spotlabs-desktop.py'),
+                            'detach', '--consent'], check=True)
         active = current_link('current')
         previous = current_link('previous')
         for entry in ('current', 'previous', 'spotlabs-backend', 'run-backend.sh'):

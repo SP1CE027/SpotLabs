@@ -76,6 +76,9 @@ func main() {
 }
 
 func run() (runErr error) {
+	if len(os.Args) >= 2 && os.Args[1] == "--stage-update" {
+		return runUpdateStager(os.Args[2:])
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err

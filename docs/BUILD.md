@@ -10,6 +10,8 @@ On Windows x64, use PowerShell 7 and Node.js for development checks. The build d
 
 Artifacts are written to `dist`. Use `-Cache`, `-Output` or `-Compiler` to override the build locations. The unsigned installer includes a prebuilt backend, frontend and maintenance scripts. It prepares pinned Spicetify, Marketplace, libmpv, FFmpeg and the downloader tools during online setup. Builds without release approval carry `-preview` in their Windows filenames.
 
+Pass `-LocalAcceptance` to either packager for exact versioned filenames with the `local-acceptance` manifest channel. Verify the Windows and Linux output directories separately with `./packaging/Verify-Artifacts.ps1 -Output <directory>`. The `-RequireRelease` flag checks the approved state and clean source revision. For production update trust and platform-specific manifest names, see the [maintenance guide](MAINTENANCE.md).
+
 Run the Windows startup checks against the compiled bundle to exercise Windows PowerShell 5.1, native dependency loading, simultaneous installations in isolated data directories, and startup error reporting.
 
 ~~~powershell

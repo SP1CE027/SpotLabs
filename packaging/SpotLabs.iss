@@ -51,6 +51,8 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 var
   CheckPage: TOutputMsgWizardPage;
   PreviewConsent: TNewCheckBox;
+  PrepareSpotify: TNewButton;
+  SpotifyInstaller: String;
   PreviewAvailable: Boolean;
   CheckPassed: Boolean;
   MusicPage: TInputDirWizardPage;
@@ -115,6 +117,10 @@ begin
   DeleteFile(StatusFile);
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ' + AddQuotes(Script) +
     ' -Action ' + Mode + ' -Result ' + AddQuotes(StatusFile);
+  if Mode = 'PrepareSpotify' then begin
+    Args := Args + ' -ConfirmSpotifyChange';
+    if SpotifyInstaller <> '' then Args := Args + ' -SpotifyInstaller ' + AddQuotes(SpotifyInstaller);
+  end;
   if Mode = 'Install' then begin
     MusicRoot := MusicPage.Values[0];
     if (Length(MusicRoot) > 0) and (MusicRoot[Length(MusicRoot)] = '\') then
@@ -147,6 +153,38 @@ begin
     WizardForm.NextButton.Enabled := CheckPassed or (PreviewAvailable and PreviewConsent.Checked);
 end;
 
+procedure RefreshSystemCheck;
+var Status: String;
+begin
+  WizardForm.NextButton.Enabled := False;
+  PreviewAvailable := False;
+  CheckPassed := InvokeManager('Check', Status);
+  CheckPage.MsgLabel.Caption := Status;
+  PreviewConsent.Visible := PreviewAvailable;
+  PrepareSpotify.Visible := not CheckPassed and not WizardSilent;
+  if PreviewAvailable and PreviewRequested then PreviewConsent.Checked := True;
+  if not PreviewAvailable then PreviewConsent.Checked := False;
+  UpdateCheckNavigation(PreviewConsent);
+end;
+
+procedure PrepareSpotifyClick(Sender: TObject);
+var Choice: Integer; Status: String;
+begin
+  Choice := MsgBox('SpotLabs can prepare the approved genuine Spotify build after backing up the per-user installation. Close Spotify first.' + #13#10#13#10 +
+    'Choose Yes to try the verified download, or No to select a genuine signed Spotify installer you already have.', mbConfirmation, MB_YESNOCANCEL);
+  if Choice = IDCANCEL then Exit;
+  SpotifyInstaller := '';
+  if (Choice = IDNO) and not GetOpenFileName('Choose the signed Spotify installer', SpotifyInstaller, '',
+     'Spotify installer (*.exe)|*.exe', 'exe') then Exit;
+  PrepareSpotify.Enabled := False;
+  try
+    if InvokeManager('PrepareSpotify', Status) then RefreshSystemCheck
+    else MsgBox(Status, mbError, MB_OK);
+  finally
+    PrepareSpotify.Enabled := True;
+  end;
+end;
+
 procedure InitializeWizard;
 var SavedRoot, SavedDownloads, MusicKnownFolder, RequestedAppearance: String;
 begin
@@ -171,6 +209,15 @@ begin
   PreviewConsent.Caption := 'Enable the SpotLabs preview for this Spotify version';
   PreviewConsent.OnClick := @UpdateCheckNavigation;
   PreviewConsent.Visible := False;
+  PrepareSpotify := TNewButton.Create(WizardForm);
+  PrepareSpotify.Parent := CheckPage.Surface;
+  PrepareSpotify.Left := 0;
+  PrepareSpotify.Top := ScaleY(133);
+  PrepareSpotify.Width := ScaleX(156);
+  PrepareSpotify.Height := ScaleY(23);
+  PrepareSpotify.Caption := 'Prepare compatible Spotify';
+  PrepareSpotify.OnClick := @PrepareSpotifyClick;
+  PrepareSpotify.Visible := False;
   MusicPage := CreateInputDirPage(CheckPage.ID, 'Music library', 'Choose your local music folder.',
     'Each immediate subfolder becomes a playlist.', False, '');
   MusicPage.Add('Local music folder');
@@ -211,18 +258,8 @@ begin
 end;
 
 procedure CurPageChanged(PageID: Integer);
-var Status: String;
 begin
-  if PageID = CheckPage.ID then begin
-    WizardForm.NextButton.Enabled := False;
-    PreviewAvailable := False;
-    CheckPassed := InvokeManager('Check', Status);
-    CheckPage.MsgLabel.Caption := Status;
-    PreviewConsent.Visible := PreviewAvailable;
-    if PreviewAvailable and PreviewRequested then PreviewConsent.Checked := True;
-    if not PreviewAvailable then PreviewConsent.Checked := False;
-    UpdateCheckNavigation(PreviewConsent);
-  end;
+  if PageID = CheckPage.ID then RefreshSystemCheck;
 end;
 
 function NextButtonClick(PageID: Integer): Boolean;

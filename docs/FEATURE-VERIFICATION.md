@@ -67,7 +67,18 @@ Append a row whenever a check changes status. Use the exact tested source revisi
 
 ### Gapless status
 
-P30 remains partial. The player retains libmpv's weak gapless mode, which allows it to renegotiate output when the source format changes. The Go queue loads one native entry at a time after end-of-file processing, so libmpv currently has no next entry to prefetch. A native queue change must retain deterministic Go queue identity across end-of-file, manual navigation, repeat, shuffle, removal and same-path replacement. No captured continuous output measurement is available. [mpv gapless and playlist documentation](https://mpv.io/manual/master/)
+P30 remains partial. The native queue prefetches the next compatible ordered track, and an ALSA capture matched the fixture across the boundary. Unprioritized shuffle, Repeat One, physical Windows output and mixed formats have separate acceptance checks. [mpv gapless and playlist documentation](https://mpv.io/manual/master/)
+
+### Part 1 maintenance and desktop checks
+
+| Feature IDs | New evidence | Remaining work |
+| --- | --- | --- |
+| V06–V10, V13–V17, V32–V33 | The official Windows preview bootstrap passed the exact x64 version and Spotify AB signature check. Windows filesystem fixtures exercised successful replacement, failed validation and explicit rollback, preserving preferences and media. Linux validates native APT package names, versions, architectures and pinned SHA-256 digests. | A genuine older signed Windows installer for a real downgrade and Linux stable approval are still unavailable. |
+| V24–V31 | Debian 13 `apt-mark` reported the actual Spotify APT package held, then showed the hold removed. SpotLabs status agreed before, during and after the operation. | Windows signed-binary locking, Arch/CachyOS and Flatpak locks are unavailable. Testing removal with an active hold and a native package-version change remains open. |
+| V39–V40, V44–V48, V50–V54, LX42, IL20 | Go fixtures rejected altered signatures, wrong digests, missing keys, incompatible hosts and downgrades. A signed Linux fixture installed an update using the packaged launcher, passed authenticated audio readiness, recovered from a later signed update with a failing health check, and rolled back manually. Windows recovery-journal fixtures passed. | A full Windows signed update through Inno Setup and production key provisioning remain open. The package update controls run through maintenance commands. |
+| LX17–LX18, LX40, IL05–IL07, IL19 | The packaged Linux tool attached both routes to a verified private Spotify DEB on Debian, registered a desktop entry, opened the patched Spotify window with X11 under Xvfb, detached the entry, and left distribution Spotify files unchanged. | Signed-in mode switches, Marketplace theme behavior, Wayland, Arch/CachyOS, Flatpak and native distro packages remain open. |
+
+Control Centre actions for managed version changes and package rollback, the remaining downloader operations requiring deeper GUI integration, and several original feature-register rows remain incomplete. Complete these separately from the [account-dependent and physical checklist](MANUAL-ACCEPTANCE.md).
 
 ## Release matrix
 

@@ -1,6 +1,8 @@
 param(
     [string]$Go = 'go',
-    [string]$Output = (Join-Path $PSScriptRoot '../dist/linux-development')
+    [string]$Output = (Join-Path $PSScriptRoot '../dist/linux-development'),
+    [string]$UpdatePublicKey,
+    [switch]$LocalAcceptance
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +12,7 @@ $release = $compatibility.release
 if ($release -notmatch '^v\d+(?:\.\d+){0,2}(?:-dev)?$') { throw 'Invalid package version.' }
 $approved = @($compatibility.linuxApproved | Where-Object { $_ })
 $verified = $compatibility.releaseVerified -eq $true -and $approved.Count -gt 0
-$channelSuffix = if ($verified -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
+$channelSuffix = if ($verified -or $LocalAcceptance -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
 $Output = (New-Item -ItemType Directory -Path $Output -Force).FullName
 $payload = (New-Item -ItemType Directory -Path (Join-Path $Output ('stage-' + [guid]::NewGuid().ToString('N')))).FullName
 $binary = (New-Item -ItemType Directory -Path (Join-Path $payload 'bin')).FullName
@@ -33,10 +35,15 @@ try {
 foreach ($folder in 'client','docs','licenses') {
     Copy-Item -LiteralPath (Join-Path $project $folder) -Destination $payload -Recurse
 }
-foreach ($file in 'compatibility.json','THIRD-PARTY.md') {
+foreach ($file in 'compatibility.json','dependencies.json','THIRD-PARTY.md') {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $payload
 }
-foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py') {
+if ($UpdatePublicKey) {
+    $key = (Get-Content -LiteralPath $UpdatePublicKey -Raw).Trim()
+    if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Expected a base64 Ed25519 public key.' }
+    $key | Set-Content -LiteralPath (Join-Path $payload 'update-trust.pub') -Encoding ascii
+}
+foreach ($file in 'install-backend.sh','run-backend.sh','manage-backend.py','manage-spotify.py','spotlabs-desktop.py','update-spotlabs.py') {
     $source = Join-Path $PSScriptRoot "linux/$file"
     $lf = [IO.File]::ReadAllText($source).Replace([string]([char]13)+[char]10,[string][char]10)
     [IO.File]::WriteAllText((Join-Path $payload $file),$lf,[Text.UTF8Encoding]::new($false))
@@ -54,12 +61,19 @@ $manifest = [ordered]@{
     product='SpotLabs'; version=$release; architecture='linux-x64'; sourceRevision=(git -C $project rev-parse HEAD)
     sourceDirty=[bool](git -C $project status --porcelain); releaseVerified=$verified; approvedSpotify=$approved
     support=$(if ($verified) { 'verified' } else { 'experimental' })
+    channel=$(if ($verified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'experimental' })
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     artifact=@{name=(Split-Path $archive -Leaf);bytes=(Get-Item -LiteralPath $archive).Length;sha256=$hash}
 }
 $metadata = Join-Path $Output 'release-manifest.json'
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metadata -Encoding utf8
 $metadataHash = (Get-FileHash -LiteralPath $metadata).Hash.ToLowerInvariant()
-@("$hash  $(Split-Path $archive -Leaf)", "$metadataHash  $(Split-Path $metadata -Leaf)") |
+$notices = Join-Path $Output 'THIRD-PARTY-NOTICES.txt'
+Copy-Item -LiteralPath (Join-Path $project 'THIRD-PARTY.md') -Destination $notices
+foreach ($license in Get-ChildItem -LiteralPath (Join-Path $project 'licenses') -File) {
+    Add-Content -LiteralPath $notices -Value ("`n" + $license.Name + "`n" + (Get-Content -LiteralPath $license.FullName -Raw))
+}
+$noticeHash = (Get-FileHash -LiteralPath $notices).Hash.ToLowerInvariant()
+@("$hash  $(Split-Path $archive -Leaf)", "$metadataHash  $(Split-Path $metadata -Leaf)", "$noticeHash  $(Split-Path $notices -Leaf)") |
     Set-Content -LiteralPath (Join-Path $Output 'SHA256SUMS.txt') -Encoding ascii
 Write-Host "Linux $($manifest.support) bundle built at $archive"

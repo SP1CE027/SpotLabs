@@ -1,6 +1,6 @@
 # SpotLabs on Linux
 
-The x64 tarball is experimental while `linuxApproved` in the compatibility manifest is empty. It contains the native audio backend and shared Python downloader. The installer and launcher run as a regular desktop user. Spotify Desktop integration still needs a verified Linux host and a graphical acceptance pass.
+The x64 tarball is experimental while `linuxApproved` in the compatibility manifest is empty. It contains the native audio backend, shared Python downloader and a private desktop integration for the exact pinned Spotify APT build. The installer and launcher run as a regular desktop user.
 
 ## Install the backend
 
@@ -9,13 +9,24 @@ The package needs Linux x86-64, Python 3.11 or newer with `venv`, the distributi
 The dependency package names used in the Debian 13 smoke environment were `ffmpeg`, `libmpv2`, `python3-mutagen`, and `python3-venv`. `xdg-user-dirs` provides the user's configured music directory. `dbus-daemon` provides a private session bus for smoke tests. These names need checking before applying them to other distributions.
 
 ```sh
-tar -xzf SpotLabs-v26.12.8-linux-x64-experimental.tar.gz
+tar -xzf SpotLabs-v26.12.8-linux-x64.tar.gz
 sh ./install-backend.sh check
 sh ./install-backend.sh install --music "$HOME/Music/Spotify" --downloads "$HOME/Music/SpotLabs Downloads"
 "${XDG_DATA_HOME:-$HOME/.local/share}/spotlabs/run-backend.sh"
 ```
 
 The folder options are optional. Reinstall preserves the saved folders and authenticated loopback configuration unless you specify new folders. The installer rejects backend changes while a playback backend is running. It retains the previously active package for rollback, including when you repair the current build again.
+
+## Preview the private Spotify desktop
+
+Start the backend once to initialize its local connection, then stop it with Ctrl+C. Attach the exact Linux Spotify preview and open **SpotLabs** from the desktop menu.
+
+```sh
+app="${XDG_DATA_HOME:-$HOME/.local/share}/spotlabs"
+python3 -I -B "$app/current/spotlabs-desktop.py" attach --consent --preview --version '1:1.3.4.258.gc60b10b0946a'
+```
+
+The launcher installs SpotLabs and Marketplace into a private copy of the vendor package with a separate Spotify profile. It downloads the pinned DEB and Spicetify assets or accepts retained originals via `--package`, `--spicetify` and `--marketplace`. You can use `detach --consent` to remove the desktop entry and retain the separate profile. This preview uses the native Debian/Ubuntu package layout. Native Arch packages, CachyOS, Flatpak and Wayland desktop behavior require further integration or testing. [Maintenance](MAINTENANCE.md) · [Manual acceptance](MANUAL-ACCEPTANCE.md)
 
 ## Startup and maintenance
 
