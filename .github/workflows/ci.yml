@@ -13,6 +13,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Run Python fixture suite
+        shell: pwsh
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
       - shell: pwsh
         run: ./packaging/Test-Source.ps1
       - shell: pwsh
@@ -64,6 +67,9 @@ jobs:
           printf '%s  %s\n' 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 "$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Run Python fixture suite
+        shell: bash
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Verify backend and installers
         shell: bash
         run: |

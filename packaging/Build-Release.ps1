@@ -3,15 +3,17 @@ param(
     [string]$Output = (Join-Path $PSScriptRoot '../dist'),
     [string]$Compiler,
     [string]$UpdatePublicKey,
-    [switch]$LocalAcceptance
+    [switch]$LocalAcceptance,
+    [switch]$Prerelease
 )
 $ErrorActionPreference = 'Stop'
+if ($LocalAcceptance -and $Prerelease) { throw 'Choose either -LocalAcceptance or -Prerelease.' }
 $project = Split-Path $PSScriptRoot -Parent
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $release = $compatibility.release
 if ($release -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Invalid package version.' }
 $windowsVersion = "$($Matches[1]).0"
-$artifactVersion = if ($compatibility.releaseVerified -eq $true -or $LocalAcceptance) { $release } else { "$release-preview" }
+$artifactVersion = if ($compatibility.releaseVerified -eq $true -or $LocalAcceptance -or $Prerelease) { $release } else { "$release-preview" }
 $Output = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $Cache = (New-Item -ItemType Directory -Force -Path $Cache).FullName
 if (!$Compiler) {
@@ -83,7 +85,7 @@ $artifacts = foreach ($name in "SpotLabs-$artifactVersion.exe","SpotLabs-$artifa
 $manifest = [ordered]@{
     product='SpotLabs'; version=$release; artifactVersion=$artifactVersion; windowsVersion=$windowsVersion
     architecture='windows-x64'; sourceRevision=$commit
-    channel=$(if ($compatibility.releaseVerified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'preview' })
+    channel=$(if ($Prerelease) { 'prerelease' } elseif ($compatibility.releaseVerified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'preview' })
     sourceDirty=[bool](git -C $project status --porcelain); signing='unsigned'; releaseVerified=$compatibility.releaseVerified
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     supportedSpotify=$compatibility.supportedSpotify; compiler=$compilerVersion

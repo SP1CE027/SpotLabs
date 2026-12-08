@@ -1,22 +1,30 @@
 # SpotLabs v26.12.8
 
-Beyond streaming.
+**Public prerelease.** This build contains the completed Part 1 implementation. Automated fixture checks are separate from the native desktop, device and account-based acceptance checks in [MANUAL-ACCEPTANCE.md](MANUAL-ACCEPTANCE.md). It is not designated stable.
 
-This consolidation keeps genuine Spotify Desktop as the host. It extends Local Music, makes Spicetify Marketplace available alongside SpotLabs, and adds maintenance tools for the integrated downloader and Linux runtime.
+## Downloads
 
-## Changes
+- Windows all-in-one installer: `SpotLabs-v26.12.8.exe`
+- Windows ZIP distribution: `SpotLabs-v26.12.8.zip`
+- Linux x64 archive: `SpotLabs-v26.12.8-linux-x64.tar.gz` (experimental)
+- Integrity and licensing: `SHA256SUMS.txt`, `release-manifest.json`, `THIRD-PARTY-NOTICES.txt`
 
-- Windows setup prepares a pinned Marketplace package and keeps existing Marketplace files and theme choices. The compatibility test checks the SpotLabs and Marketplace routes together.
-- Downloads surfaces saved queues and playlist history, and can save to configured library roots, existing playlists or new folders. Placement follows queued work across resumes. Settings expose audio quality, worker and fragment limits, per-track bandwidth and Firefox selection. Scoped verification and artwork repair keep existing audio intact. An explicit import transfers eligible standalone tracking records for an existing shared saves directory.
-- The Control Centre links to audio, downloads and Marketplace. It can pause StarryNight decorations and respects reduced-motion preferences by default. Maintenance reports backend, library and downloader status, and Updates shows local update history.
-- Queue advancement skips unavailable local files that are still present in the index.
-- Audio Output offers an opt-in for native gapless transitions between compatible queued tracks. Paused sessions keep their selection, position and queue across backend restarts without starting audio automatically.
-- Embedded artwork replacement works in FLAC, MP3, M4A, Ogg Opus and Ogg Vorbis. Local Home includes favourites for albums and artists and playlist suggestions based on local listening and favourites. Smart Playlists can filter by days since addition.
-- Control Centre can check the official GitHub repository for stable SpotLabs packages and show release notes and the detected Windows Spotify compatibility status.
-- The experimental Linux package installs the native audio backend and shared downloader in per-user XDG paths. It offers repair, rollback, MPRIS playback and an opt-in desktop launcher that attaches SpotLabs and Marketplace to a private copy of the exact Spotify APT package.
-- Windows setup or the maintenance command can validate a genuine Spotify installer, back up the per-user installation and recover a failed version replacement. The Windows staging hold and native Linux APT hold can both be reversed. The Arch and CachyOS manager verifies retained native packages and performs replacement or rollback through pacman.
-- The SpotLabs maintenance tools verify Ed25519 release manifests and the selected platform package, report download progress, and offer safe update, recovery and rollback commands. Publisher key provisioning is required for production updates.
+Use the files attached to the [v26.12.8 GitHub release](https://github.com/SP1CE027/SpotLabs/releases/tag/v26.12.8). The checksums correspond to those release files. The Windows installer is unsigned. The source tree has no general project license; see the [third-party inventory](../THIRD-PARTY.md) and included notices.
 
-The Windows executable is unsigned. Use the matching checksums to verify the download. Setup needs an internet connection for verified runtime packages. Linux desktop readiness and approved Spotify versions are recorded in the compatibility manifest and verification ledger for the exact release revision.
+## Included work
 
-The files prepared in Part 1 use the `local-acceptance` channel. See the [manual checklist](MANUAL-ACCEPTANCE.md) for physical and account-dependent checks and the [verification ledger](FEATURE-VERIFICATION.md) for remaining implementation work.
+- Repaired and extended Local Music alongside Online Spotify, with playlist and library management, favorites, listening statistics, smart playlists, search, tag editing, artwork editing, and multi-folder roots.
+- Integrated Spicetify Marketplace setup with preservation of existing Marketplace files and customization. StarryNight supports its Base palette, preserves existing state, and pauses decorative animation when requested or when reduced motion is active.
+- Added native queue, lyrics, fullscreen and floating mini-player views, shared playback state, source and decoded format diagnostics, optional gapless transitions for compatible queued tracks, and recovery of paused playback state across backend restarts.
+- Completed the graphical downloader destination and settings controls and connected its twelve operations to the integrated interface. Queue history, scoped verification, artwork repair, tool maintenance and standalone tracking import are included.
+- Added graphical maintenance and update status, reversible supported Windows and APT Spotify holds, signed-package recovery and installation workflows, and pacman-based Arch/CachyOS version management. Arch `IgnorePkg` configuration remains administrator controlled.
+- Added Debian/Ubuntu and Arch/CachyOS x64 Linux setup and version-management infrastructure. The Linux package remains experimental because no Linux Spotify build is approved for this release.
+- Added pinned third-party licenses and release notices. The verified update staging implementation requires an Ed25519 publisher key; no production private key is included or provisioned. Automatic production updates are disabled.
+
+## Compatibility and acceptance status
+
+The compatibility manifest lists signed Win32 Spotify `1.3.10.2586` and `1.3.11.2657` as supported Windows builds. `1.3.12.2781` remains an explicit opt-in candidate, not a release approval. Microsoft Store and non-x64 Spotify installations are unsupported. Linux Spotify compatibility is not approved.
+
+The release is marked prerelease while manual checks remain open. These include fresh-machine installation and uninstall, real Spotify Local and Online use, authenticated authorized downloads, physical audio and device behavior, and native Linux desktop acceptance. The verification ledger records automated fixtures and historical evidence separately; it does not infer these manual outcomes.
+
+See the [build guide](BUILD.md), [Linux guide](LINUX.md), [maintenance guide](MAINTENANCE.md), [verification ledger](FEATURE-VERIFICATION.md), and [manual acceptance checklist](MANUAL-ACCEPTANCE.md).

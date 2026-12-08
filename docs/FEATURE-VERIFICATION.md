@@ -2,11 +2,11 @@
 
 The [feature register](FEATURES.md) is the per-feature intake report. It contains the acceptance condition, Windows and Linux status, implementation reference, evidence key and remaining limitation for each named feature. This file records what those evidence keys cover and the release checks that cannot be inferred from individual components.
 
-**Publication remains gated.** Windows installation and Linux backend checks establish useful parts of the candidate. Graphical Local and Online playback, authenticated downloads, physical devices and clean desktop installation still need the applicable verification below.
+**Release status: v26.12.8 public prerelease.** Part 1 implementation closure and automated fixture evidence are recorded below. Manual acceptance remains open for graphical Local and Online playback, authorized authenticated downloads, physical devices, clean installations and native Linux desktop use. This prerelease does not claim those checks passed or designate the build stable.
 
 ## Baseline counts
 
-The counts cover 902 supplied feature IDs, 74 Control Centre checks and 17 exclusions at the intake checkpoint. Scoped historical results below are not counted as release-candidate verification.
+The counts cover 902 supplied feature IDs, 74 Control Centre checks and 17 exclusions at the historical intake checkpoint. They are not current release totals: `FEATURES.md` records that intake state, while the newer evidence rows below describe work and verification completed since intake. Scoped historical results are not counted as candidate verification.
 
 | Status | Windows | Linux |
 | --- | ---: | ---: |
@@ -128,7 +128,7 @@ The closure regression run passed `go test ./...` from `backend`, all 10 Python 
 
 ## Release matrix
 
-Run these process and integration checks in addition to the per-feature acceptance conditions. Each line is separately tracked. `Open` means the complete check still needs release-candidate evidence. `Baseline` means the earlier evidence establishes part of the requirement and must be repeated on the candidate. Public operations stay gated until the release prerequisites are met.
+Run these process and integration checks in addition to the per-feature acceptance conditions. Each line is separately tracked. `Open` means the complete check still needs release-candidate evidence. `Baseline` means the earlier evidence establishes part of the requirement and must be repeated on the candidate. Stable designation remains gated until its release prerequisites are met; this v26.12.8 prerelease publishes the work with the open checks clearly recorded.
 
 ### §48 Quarterly release policy
 
@@ -939,7 +939,7 @@ Record Windows version, architecture and install type, actual Linux distribution
 
 ### Publication
 
-The public repository is `SP1CE027/SpotLabs`. The v26.12.8 tag and public artifacts were absent at intake. Verify final signing status, revision, package sizes and SHA-256 rather than carrying forward older artifact information. After release, include the real release and direct download links and verify clean unauthenticated downloads against the local manifest. [Public repository](https://github.com/SP1CE027/SpotLabs)
+The public repository is `SP1CE027/SpotLabs`. v26.12.8 is a prerelease for the exact source revision recorded in `release-manifest.json`; its public packages are the EXE, Windows ZIP and experimental Linux x64 archive. The installer is unsigned and no publisher update key is provisioned. The attached `SHA256SUMS.txt` records the release file digests. Download the public files without authentication and compare them against those hashes. Historical v1 tags and assets remain unchanged. [Public repository](https://github.com/SP1CE027/SpotLabs) · [v26.12.8 release](https://github.com/SP1CE027/SpotLabs/releases/tag/v26.12.8)
 
 ### Previous local artifacts
 

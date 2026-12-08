@@ -2,17 +2,19 @@ param(
     [string]$Go = 'go',
     [string]$Output = (Join-Path $PSScriptRoot '../dist/linux-development'),
     [string]$UpdatePublicKey,
-    [switch]$LocalAcceptance
+    [switch]$LocalAcceptance,
+    [switch]$Prerelease
 )
 
 $ErrorActionPreference = 'Stop'
+if ($LocalAcceptance -and $Prerelease) { throw 'Choose either -LocalAcceptance or -Prerelease.' }
 $project = Split-Path $PSScriptRoot -Parent
 $compatibility = Get-Content -LiteralPath (Join-Path $project 'compatibility.json') -Raw | ConvertFrom-Json
 $release = $compatibility.release
 if ($release -notmatch '^v\d+(?:\.\d+){0,2}(?:-dev)?$') { throw 'Invalid package version.' }
 $approved = @($compatibility.linuxApproved + $compatibility.linuxArchApproved | Where-Object { $_ })
 $verified = $compatibility.releaseVerified -eq $true -and $approved.Count -gt 0
-$channelSuffix = if ($verified -or $LocalAcceptance -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
+$channelSuffix = if ($verified -or $LocalAcceptance -or $Prerelease -or $release.EndsWith('-dev')) { '' } else { '-experimental' }
 $Output = (New-Item -ItemType Directory -Path $Output -Force).FullName
 $payload = (New-Item -ItemType Directory -Path (Join-Path $Output ('stage-' + [guid]::NewGuid().ToString('N')))).FullName
 $binary = (New-Item -ItemType Directory -Path (Join-Path $payload 'bin')).FullName
@@ -67,7 +69,7 @@ $manifest = [ordered]@{
     product='SpotLabs'; version=$release; architecture='linux-x64'; sourceRevision=$revision
     sourceDirty=[bool](git -C $project status --porcelain); releaseVerified=$verified; approvedSpotify=$approved
     support=$(if ($verified) { 'verified' } else { 'experimental' })
-    channel=$(if ($verified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'experimental' })
+    channel=$(if ($Prerelease) { 'prerelease' } elseif ($verified) { 'stable' } elseif ($LocalAcceptance) { 'local-acceptance' } else { 'experimental' })
     backendVersion=$compatibility.backendVersion; backendProtocol=$compatibility.backendProtocol
     artifact=@{name=(Split-Path $archive -Leaf);bytes=(Get-Item -LiteralPath $archive).Length;sha256=$hash}
 }

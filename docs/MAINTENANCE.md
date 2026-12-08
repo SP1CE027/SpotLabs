@@ -28,7 +28,7 @@ The **Updates** and **Maintenance** panels open the corresponding maintenance co
 
 Build packages with `-UpdatePublicKey` to embed the publisher's Base64-encoded 32-byte Ed25519 public key. The publisher signs the exact `release-manifest.json` bytes and encodes the 64-byte signature in Base64 in `release-manifest.sig`. For GitHub distribution, both files need architecture suffixes, such as `release-manifest-windows-x64.json` and `release-manifest-windows-x64.sig`. Linux uses `linux-x64`. Rename these byte-for-byte. Local release directory fixtures use the generic names. Keep the publishing private key out of the repository and packages.
 
-The installer verifies the signed manifest against the installed key, source revision, architecture, exact Spotify compatibility, size and SHA-256. Close Spotify and finish or pause active downloads before installing on Windows. Stop the Linux backend or user service and close the private Spotify desktop before updating. Local acceptance bundles have no publisher key, so production updates will require a trusted build provisioned by the publisher.
+The installer verifies the signed manifest against the installed key, source revision, architecture, exact Spotify compatibility, size and SHA-256. Close Spotify and finish or pause active downloads before installing on Windows. Stop the Linux backend or user service and close the private Spotify desktop before updating. The public v26.12.8 prerelease has no publisher key or signed update metadata, so production self-update installation is disabled. Provision a trusted publisher key and sign a later approved release before using these install commands.
 
 ```powershell
 ./packaging/Update-SpotLabs.ps1 Check

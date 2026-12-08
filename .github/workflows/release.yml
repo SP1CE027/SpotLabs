@@ -1,43 +1,95 @@
-name: Build a SpotLabs release
+name: Build and publish SpotLabs prerelease
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  build:
+  windows:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Verify tag matches package
+      - name: Verify prerelease tag and source
         shell: pwsh
         run: |
           $package = Get-Content compatibility.json -Raw | ConvertFrom-Json
           if ($package.release -cne $env:GITHUB_REF_NAME) { throw 'Tag and package versions differ.' }
-          if ($package.releaseVerified -ne $true) { throw 'This revision has no approved release verification.' }
-          if (!(Test-Path -LiteralPath "docs/RELEASE-$($package.release).md" -PathType Leaf)) { throw 'Release notes for this version are missing.' }
+          if ($package.releaseVerified -ne $false) { throw 'This workflow only publishes a prerelease.' }
+          if (!(Test-Path -LiteralPath "docs/RELEASE-$($package.release).md" -PathType Leaf)) { throw 'Release notes are missing.' }
       - shell: pwsh
         run: ./packaging/Test-Source.ps1
       - shell: pwsh
+        run: ./tests/Test-PreviewPolicy.ps1
+      - shell: powershell
+        run: ./tests/Test-VersionMaintenance.ps1
+      - shell: pwsh
         run: ./packaging/Get-Compiler.ps1
       - shell: pwsh
-        run: ./packaging/Build-Release.ps1
+        run: ./packaging/Build-Release.ps1 -Prerelease -Output dist/windows
       - shell: pwsh
-        run: ./packaging/Verify-Artifacts.ps1 -Output dist -RequireRelease
+        run: ./packaging/Verify-Artifacts.ps1 -Output dist/windows
       - name: Verify native backend startup
         shell: powershell
         run: ./tests/Test-Startup.ps1 -Bundle "$env:LOCALAPPDATA/SpotLabs/build-cache/bundle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: spotlabs-release
-          path: dist/*
-  prepare-draft:
-    needs: build
+          name: spotlabs-windows
+          path: dist/windows/
+          if-no-files-found: error
+  linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify and install pinned Go
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/go1.27.4.linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$archive" https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+          printf '%s  %s\n' 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Verify prerelease tag and source
+        shell: pwsh
+        run: |
+          $package = Get-Content compatibility.json -Raw | ConvertFrom-Json
+          if ($package.release -cne $env:GITHUB_REF_NAME -or $package.releaseVerified -ne $false) { throw 'Tag or prerelease state is invalid.' }
+      - name: Run backend and Python tests
+        shell: bash
+        run: |
+          cd backend
+          go mod verify
+          go test ./...
+          cd ..
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Build and verify Linux archive
+        shell: pwsh
+        run: |
+          ./packaging/Build-Linux.ps1 -Prerelease -Output dist/linux
+          ./packaging/Verify-Artifacts.ps1 -Output dist/linux
+      - name: Test Linux runtime fixture
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv2 ffmpeg alsa-utils dbus-bin dbus-daemon python3-mutagen python3-venv xdg-user-dirs
+          python3 -I -B tests/test_downloader_destinations.py
+          dbus-run-session -- python3 -I -B tests/test_linux_bundle.py dist/linux/SpotLabs-v26.12.8-linux-x64.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: spotlabs-linux
+          path: dist/linux/
+          if-no-files-found: error
+  publish:
+    needs: [windows, linux]
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
@@ -45,21 +97,28 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Verify the built artifact from this workflow
+      - name: Download verified platform builds
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download $env:GITHUB_RUN_ID --name spotlabs-release --dir dist
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./packaging/Verify-Artifacts.ps1 -Output dist -RequireRelease
-      - name: Create a draft with verified artifacts
+          gh run download $env:GITHUB_RUN_ID --name spotlabs-windows --dir dist/windows
+          if ($LASTEXITCODE) { throw 'Windows build artifact download failed.' }
+          gh run download $env:GITHUB_RUN_ID --name spotlabs-linux --dir dist/linux
+          if ($LASTEXITCODE) { throw 'Linux build artifact download failed.' }
+      - name: Assemble the public release assets
+        shell: pwsh
+        run: |
+          ./packaging/Assemble-PublicRelease.ps1 -WindowsOutput dist/windows -LinuxOutput dist/linux -Output dist/public
+          if ((Get-ChildItem dist/public -File).Count -ne 6) { throw 'Expected the three installers and three supporting release files.' }
+      - name: Publish the tagged prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view $env:GITHUB_REF_NAME *> $null
-          if ($LASTEXITCODE -eq 0) { throw 'A release already exists for this tag.' }
-          $assets = Get-ChildItem dist -File | ForEach-Object FullName
-          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --draft --title "SpotLabs $env:GITHUB_REF_NAME" --notes-file "docs/RELEASE-$env:GITHUB_REF_NAME.md"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -eq 0) { throw 'A release already exists for this tag; refusing to replace it.' }
+          $assets = Get-ChildItem dist/public -File | ForEach-Object FullName
+          if ($assets.Count -ne 6) { throw 'Refusing to create a release without all six verified files.' }
+          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --prerelease --title "SpotLabs $env:GITHUB_REF_NAME" --notes-file "docs/RELEASE-$env:GITHUB_REF_NAME.md"
+          if ($LASTEXITCODE) { throw 'GitHub release creation failed.' }
