@@ -68,6 +68,15 @@ def run(prior, fresh):
         last = deps.LAST_UPDATE.read_bytes()
         assert deps.install_prepared_windows_tools(prepared) == result
         assert deps.LAST_UPDATE.read_bytes() == last
+        for tool in ('deno.exe', 'ffmpeg.exe', 'ffprobe.exe'):
+            shutil.copy2(fresh / tool, prepared / tool)
+        manifest_path = prepared / 'verified-tools.json'
+        all_tools = json.loads(manifest_path.read_text(encoding='utf-8'))
+        all_tools.update({name: {'sha256':deps.file_digest(prepared / name)}
+                          for name in ('deno.exe', 'ffmpeg.exe', 'ffprobe.exe')})
+        manifest_path.write_text(json.dumps(all_tools), encoding='utf-8')
+        deps.install_prepared_windows_tools(prepared)
+        assert deps.LAST_UPDATE.read_bytes() == last
 
         stage('0'*64, deps.version(source))
         try:

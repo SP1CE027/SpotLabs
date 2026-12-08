@@ -16,6 +16,7 @@ $stamp = [guid]::NewGuid().ToString('N')
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $scratch = (New-Item -ItemType Directory -Path (Join-Path $temp "SpotLabs-preview-install-$stamp")).FullName
 $original = @{ APPDATA=$env:APPDATA; LOCALAPPDATA=$env:LOCALAPPDATA; SPICETIFY_CONFIG=$env:SPICETIFY_CONFIG }
+$sourceVersion = (Get-Item -LiteralPath (Join-Path $SpotifyDirectory 'Spotify.exe')).VersionInfo.ProductVersion
 try {
     $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $scratch 'Roaming')).FullName
     $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $scratch 'Local')).FullName
@@ -30,8 +31,20 @@ try {
     foreach ($name in 'Spotify.exe','Spotify.dll','v8_context_snapshot.bin') {
         Copy-Item -LiteralPath (Join-Path $SpotifyDirectory $name) -Destination $hostCopy
     }
+    $archives = Join-Path $SpotifyDirectory 'Apps'
+    if (!(Test-Path -LiteralPath (Join-Path $archives 'xpui.spa') -PathType Leaf)) {
+        $backup = Join-Path $original.LOCALAPPDATA "SpotifyLocalHiFi/backup/spotify-$sourceVersion-original"
+        $archives = Join-Path $backup 'Apps'
+        $hashes = Get-Content -LiteralPath (Join-Path $backup 'hashes.json') -Raw | ConvertFrom-Json
+        foreach ($name in 'xpui.spa','login.spa','native-licenses.html') {
+            $record = @($hashes | Where-Object Name -CEQ $name)
+            if ($record.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $archives $name)).Hash -ne $record[0].Hash) {
+                throw "The fixture archive failed verification: $name"
+            }
+        }
+    }
     foreach ($name in 'xpui.spa','login.spa','native-licenses.html') {
-        Copy-Item -LiteralPath (Join-Path $SpotifyDirectory ('Apps/' + $name)) -Destination $apps
+        Copy-Item -LiteralPath (Join-Path $archives $name) -Destination $apps
     }
     $versionLine = Select-String -LiteralPath (Join-Path $SpotifyDirectory 'prefs') -Pattern '^app\.last-launched-version\s*=\s*"[0-9a-zA-Z.]+"$' |
         Select-Object -First 1
@@ -91,7 +104,11 @@ try {
     $backend = Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $backendPath | Select-Object -First 1
     if (!$backend) { throw 'The preview backend process did not survive installation.' }
     $null = Read-SpotLabsHealth $configFile $backend.Id $configuration.backendVersion $configuration.backendProtocol
-    Write-Host "Packaged preview installed against Spotify $version. Backend, route, downloader and persisted opt-in were checked."
+    $extractor = Join-Path $settings.Downloader.Data 'bin/yt-dlp.exe'
+    if ($pins.ytDlp.version -and ((& $extractor --version) -ne $pins.ytDlp.version -or $LASTEXITCODE)) {
+        throw 'The packaged downloader extractor version did not match its pin.'
+    }
+    Write-Host "Packaged preview installed against Spotify $version. The backend, route, extractor version and persisted opt-in were checked."
 } finally {
     $fixtureBackend = Join-Path $scratch 'Local/SpotifyLocalHiFi/bin/LocalHiFi.exe'
     Get-Process LocalHiFi -ErrorAction SilentlyContinue | Where-Object Path -eq $fixtureBackend | ForEach-Object {

@@ -442,6 +442,7 @@ def install_prepared_windows_tools(prepared):
         staging = Path(folder)
         installed = json.loads(VERSIONS.read_text(encoding='utf-8')) if VERSIONS.is_file() else {}
         records = {}
+        retained = {}
         for name, pin in manifest.items():
             archive = prepared / name
             expected = pin.get('sha256', '')
@@ -449,20 +450,31 @@ def install_prepared_windows_tools(prepared):
                 raise RuntimeError(f'Verification failed for prepared {name}.')
             target = BIN / name
             previous = installed.get(name, {})
-            if (target.is_file() and file_digest(target) == expected and previous.get('release_key') == expected
+            identical = target.is_file() and file_digest(target) == expected
+            if (identical and previous.get('release_key') == expected
                     and previous.get('binary_sha256') == expected):
                 continue
-            staged = staging / name
-            shutil.copy2(archive, staged)
+            staged = target if identical else staging / name
+            if not identical:
+                shutil.copy2(archive, staged)
             actual_version = version(staged)
             if not actual_version or (pin.get('version') and actual_version != pin['version']):
                 raise RuntimeError(f'The installed version of {name} did not match its pin.')
-            records[name] = {
+            record = {
                 'version': actual_version, 'tag': pin.get('version', ''),
                 'release_key': expected, 'binary_sha256': expected,
                 'verification': 'SpotLabs package SHA-256',
             }
-        commit_dependency_update(staging, installed, records)
+            if identical:
+                record['fingerprint'] = fingerprint(target)
+                retained[name] = record
+            else:
+                records[name] = record
+        installed.update(retained)
+        if records:
+            commit_dependency_update(staging, installed, records)
+        elif retained:
+            write_json(VERSIONS, installed)
         return {name: item['version'] for name, item in installed.items() if name in allowed}
 
 
